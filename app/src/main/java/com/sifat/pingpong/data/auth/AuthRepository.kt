@@ -2,6 +2,7 @@ package com.sifat.pingpong.data.auth
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import com.sifat.pingpong.firebase.FcmTokenHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,8 @@ sealed interface AuthResult {
  * Call [init] once (MainActivity.onCreate) before reading [session].
  */
 object AuthRepository {
+
+    private const val TAG = "PingPongAuth"
 
     // Own scope: a request keeps running (and the session still gets saved) even if the screen
     // that started it is destroyed by a rotation.
@@ -90,6 +93,7 @@ object AuthRepository {
         val response = try {
             AuthApi.register(username, name, email, password)
         } catch (e: IOException) {
+            Log.e(TAG, "register failed", e)
             return networkFailure()
         }
         return if (response.isSuccess) AuthResult.Success else response.toFailure()
@@ -114,6 +118,7 @@ object AuthRepository {
                 publicKey = newDevicePublicKey(),
             )
         } catch (e: IOException) {
+            Log.e(TAG, "login failed", e)
             return networkFailure()
         }
         if (!response.isSuccess) return response.toFailure()
