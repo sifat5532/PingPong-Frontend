@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
@@ -21,6 +22,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,8 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.firebase.FcmTokenHelper
 import com.sifat.pingpong.ui.components.Avatar
+import kotlinx.coroutines.launch
 
 @Composable
 fun ProfileScreen(
@@ -42,6 +46,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
     val isDebuggable = remember {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -98,6 +103,19 @@ fun ProfileScreen(
                 trailing = { Switch(checked = darkTheme, onCheckedChange = onDarkThemeChange) }
             )
         }
+
+        // ===== ADD FROM HERE =====
+        Spacer(Modifier.height(20.dp))
+        SectionLabel("Session")
+        SettingsCard {
+            SettingsRow(
+                icon = Icons.AutoMirrored.Filled.Logout,
+                title = "Log out",
+                subtitle = "Sign out of this device",
+                onClick = { scope.launch { AuthRepository.logout() } }
+            )
+        }
+        // ===== ADD UNTIL HERE =====
 
         if (isDebuggable) {
             Spacer(Modifier.height(20.dp))

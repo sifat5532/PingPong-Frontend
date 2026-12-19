@@ -11,11 +11,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.ui.auth.AuthFlow
 import com.sifat.pingpong.ui.PingPongApp
 import com.sifat.pingpong.ui.theme.PingPongTheme
 
@@ -27,6 +30,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
+        AuthRepository.init(applicationContext)
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -51,10 +55,15 @@ class MainActivity : ComponentActivity() {
             }
 
             PingPongTheme(darkTheme = darkTheme) {
-                PingPongApp(
-                    darkTheme = darkTheme,
-                    onDarkThemeChange = { darkTheme = it }
-                )
+                val session by AuthRepository.session.collectAsState()
+                if (session == null) {
+                    AuthFlow() // not logged in: only login / register
+                } else {
+                    PingPongApp(
+                        darkTheme = darkTheme,
+                        onDarkThemeChange = { darkTheme = it }
+                    )
+                }
             }
         }
     }
