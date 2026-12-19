@@ -11,6 +11,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -35,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
+import com.sifat.pingpong.ui.profile.EditProfileScreen
 import com.sifat.pingpong.ui.profile.ProfileScreen
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -51,33 +55,70 @@ fun PingPongApp(
     var openChatId by rememberSaveable { mutableStateOf<Int?>(null) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    BackHandler(enabled = openChatId != null) { openChatId = null }
+    // Edit profile (temporary in-memory values; TODO(backend): load/save from the server)
+    var showEditProfile by rememberSaveable { mutableStateOf(false) }
+    var profileName by rememberSaveable { mutableStateOf("Your Name") }
+    var profileBio by rememberSaveable { mutableStateOf("") }
 
-    AnimatedContent(
-        targetState = openChatId,
-        transitionSpec = {
-            if (targetState != null) {
-                // opening a conversation: new screen slides in from the right
-                (slideInHorizontally(tween(320)) { it } + fadeIn(tween(320))) togetherWith
-                        (slideOutHorizontally(tween(320)) { -it / 4 } + fadeOut(tween(320)))
+    BackHandler(enabled = openChatId != null) { openChatId = null }
+    BackHandler(enabled = showEditProfile) { showEditProfile = false }
+
+    // FIX: this themed background sits behind the slide/fade transitions.
+    // Before, the window's (light) background showed through in dark mode.
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        AnimatedContent(
+            targetState = openChatId,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                if (targetState != null) {
+                    // opening a conversation: new screen slides in from the right
+                    (slideInHorizontally(tween(320)) { it } + fadeIn(tween(320))) togetherWith
+                            (slideOutHorizontally(tween(320)) { -it / 4 } + fadeOut(tween(320)))
+                } else {
+                    // going back: conversation slides out to the right
+                    (slideInHorizontally(tween(320)) { -it / 4 } + fadeIn(tween(320))) togetherWith
+                            (slideOutHorizontally(tween(320)) { it } + fadeOut(tween(320)))
+                }
+            },
+            label = "root"
+        ) { chatId ->
+            if (chatId == null) {
+                HomeScaffold(
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                    onChatClick = { openChatId = it },
+                    darkTheme = darkTheme,
+                    onDarkThemeChange = onDarkThemeChange,
+                    profileName = profileName,
+                    profileBio = profileBio,
+                    onEditProfile = { showEditProfile = true }
+                )
             } else {
-                // going back: conversation slides out to the right
-                (slideInHorizontally(tween(320)) { -it / 4 } + fadeIn(tween(320))) togetherWith
-                        (slideOutHorizontally(tween(320)) { it } + fadeOut(tween(320)))
+                ConversationScreen(chatId = chatId, onBack = { openChatId = null })
             }
-        },
-        label = "root"
-    ) { chatId ->
-        if (chatId == null) {
-            HomeScaffold(
-                selectedTab = selectedTab,
-                onTabSelected = { selectedTab = it },
-                onChatClick = { openChatId = it },
-                darkTheme = darkTheme,
-                onDarkThemeChange = onDarkThemeChange
+        }
+
+        // Edit profile slides over the home screen
+        AnimatedVisibility(
+            visible = showEditProfile,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            EditProfileScreen(
+                name = profileName,
+                username = "username",
+                bio = profileBio,
+                onBack = { showEditProfile = false },
+                onSave = { newName, newBio ->
+                    profileName = newName
+                    profileBio = newBio
+                    showEditProfile = false
+                }
             )
-        } else {
-            ConversationScreen(chatId = chatId, onBack = { openChatId = null })
         }
     }
 }
@@ -89,6 +130,9 @@ private fun HomeScaffold(
     onChatClick: (Int) -> Unit,
     darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
+    profileName: String,
+    profileBio: String,
+    onEditProfile: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Scaffold(
@@ -129,7 +173,13 @@ private fun HomeScaffold(
             when (tab) {
                 0 -> ChatListScreen(onChatClick = onChatClick)
                 1 -> CallsScreen()
-                else -> ProfileScreen(darkTheme = darkTheme, onDarkThemeChange = onDarkThemeChange)
+                else -> ProfileScreen(
+                    darkTheme = darkTheme,
+                    onDarkThemeChange = onDarkThemeChange,
+                    name = profileName,
+                    bio = profileBio,
+                    onEditProfile = onEditProfile
+                )
             }
         }
     }

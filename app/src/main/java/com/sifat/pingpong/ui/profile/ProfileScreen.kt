@@ -9,8 +9,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.firebase.FcmTokenHelper
 import com.sifat.pingpong.ui.components.Avatar
@@ -33,6 +36,9 @@ import com.sifat.pingpong.ui.components.Avatar
 fun ProfileScreen(
     darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
+    name: String,
+    bio: String,
+    onEditProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -49,11 +55,38 @@ fun ProfileScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.height(24.dp))
-        Avatar(name = "Your Name", size = 96.dp)
+        Avatar(name = name, size = 96.dp)
         Spacer(Modifier.height(12.dp))
-        Text("Your Name", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text(name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text("@username", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        if (bio.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                bio,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
         Spacer(Modifier.height(28.dp))
+
+        SectionLabel("Account")
+        SettingsCard {
+            SettingsRow(
+                icon = Icons.Default.Edit,
+                title = "Edit profile",
+                subtitle = "Name, bio and photo",
+                onClick = onEditProfile,
+                trailing = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant
+                    )
+                }
+            )
+        }
+        Spacer(Modifier.height(20.dp))
 
         SectionLabel("Appearance")
         SettingsCard {

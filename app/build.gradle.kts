@@ -1,8 +1,20 @@
+import java.io.StringReader
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.services)
 }
+
+// ---- reads <project root>/env.properties (works like a .env file) ----
+// providers.fileContents makes Gradle's configuration cache notice when the file changes
+val envProps = Properties().apply {
+    providers.fileContents(rootProject.layout.projectDirectory.file("env.properties"))
+        .asText.orNull
+        ?.let { load(StringReader(it)) }
+}
+fun env(key: String, fallback: String): String = envProps.getProperty(key, fallback).trim()
 
 android {
     namespace = "com.sifat.pingpong"
@@ -18,6 +30,9 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "API_BASE_URL", "\"${env("API_BASE_URL", "http://10.0.2.2:3000")}\"")
+        buildConfigField("String", "WS_URL", "\"${env("WS_URL", "ws://10.0.2.2:3000/ws")}\"")
     }
 
     buildTypes {
@@ -34,6 +49,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

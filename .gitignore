@@ -14,3 +14,6 @@
 .cxx
 local.properties
 app/google-services.json
+
+# Backend URLs (like a .env file)
+env.properties
