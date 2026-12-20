@@ -14,7 +14,8 @@ data class Chat(
     val isTyping: Boolean = false,
     val lastMessageStatus: MessageStatus? = null, // null = last message came from the other person
     val profilePic: String? = null, // dp file name served from /dps, null = show the text avatar
-    val isGroup: Boolean = false
+    val isGroup: Boolean = false,
+    val hasLeft: Boolean = false // I left / was removed from this group: shown in the list, but read-only
 )
 
 data class Message(

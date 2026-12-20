@@ -304,7 +304,7 @@ object LocalChatStore {
             System.currentTimeMillis(), conversationId, userId
         )
 
-    /** I left / was removed: the chat disappears from the list (messages stay in the database). */
+    /** I left / was removed: the chat stays in the list as read-only (messages stay in the database). */
     suspend fun markConversationLeft(conversationId: Int) =
         runSql(
             "UPDATE conversations SET left_at = ? WHERE conversation_id = ?",
@@ -378,11 +378,12 @@ object LocalChatStore {
                            v.last_activity_at,       -- 7
                            v.unread_count,           -- 8
                            v.muted_until,            -- 9
-                           v.is_pinned,              -- 10
-                           u.profile_pic             -- 11 (dp file name)
-                      FROM v_chat_list v
-                      LEFT JOIN users u ON u.user_id = v.peer_user_id
-                     WHERE v.is_archived = 0 AND v.left_at IS NULL
+                            v.is_pinned,              -- 10
+                            u.profile_pic,            -- 11 (dp file name)
+                            v.left_at                 -- 12 (set = I left / was removed)
+                       FROM v_chat_list v
+                       LEFT JOIN users u ON u.user_id = v.peer_user_id
+                      WHERE v.is_archived = 0
                      ORDER BY v.is_pinned DESC, v.last_activity_at DESC
                     """.trimIndent(),
                     null
@@ -408,6 +409,7 @@ object LocalChatStore {
                                 isPinned = c.getInt(10) == 1,
                                 profilePic = c.getString(11),
                                 isGroup = isGroup,                 // <-- ADD
+                                hasLeft = !c.isNull(12),
                                 // TODO: lastMessageStatus (ticks) comes from the v_message_status view
                             )
                         )

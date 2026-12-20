@@ -83,6 +83,7 @@ fun PingPongApp(
     var realChatOnline by rememberSaveable { mutableStateOf(false) }
     var realChatPic by rememberSaveable { mutableStateOf<String?>(null) }
     var realChatIsGroup by rememberSaveable { mutableStateOf(false) }
+    var realChatLeft by rememberSaveable { mutableStateOf(false) } // true = open read-only (I'm not in this group)
     var showNewGroup by rememberSaveable { mutableStateOf(false) }
     var showAddMembers by rememberSaveable { mutableStateOf(false) }
     var showGroupInfo by rememberSaveable { mutableStateOf(false) }
@@ -99,6 +100,18 @@ fun PingPongApp(
     var openingChat by remember { mutableStateOf(false) }
     fun openExistingChat(chat: Chat) {
         if (openingChat || showRealChat) return
+        // A group I left / was removed from: the server refuses "open" for non-members,
+        // so show the saved chat read-only without asking the server.
+        if (chat.hasLeft) {
+            realChatId = chat.id
+            realChatName = chat.name
+            realChatOnline = false
+            realChatPic = chat.profilePic
+            realChatIsGroup = chat.isGroup
+            realChatLeft = true
+            showRealChat = true
+            return
+        }
         openingChat = true
         scope.launch {
             when (val result = ConversationRepository.openConversation(chat.id)) {
@@ -108,6 +121,7 @@ fun PingPongApp(
                     realChatOnline = result.peerOnline
                     realChatPic = chat.profilePic
                     realChatIsGroup = chat.isGroup
+                    realChatLeft = false
                     showRealChat = true
                 }
                 is StartConversationResult.Failure ->
@@ -221,6 +235,7 @@ fun PingPongApp(
                     realChatOnline = peerOnline
                     realChatPic = peerPic
                     realChatIsGroup = false
+                    realChatLeft = false
                     showRealChat = true
                     showNewChat = false
                 }
@@ -241,6 +256,7 @@ fun PingPongApp(
                     realChatOnline = false
                     realChatPic = null
                     realChatIsGroup = true
+                    realChatLeft = false
                     showRealChat = true
                     showNewGroup = false
                     showNewChat = false
@@ -261,6 +277,7 @@ fun PingPongApp(
                 peerOnline = realChatOnline,
                 peerPic = realChatPic,
                 isGroup = realChatIsGroup,
+                isLeft = realChatLeft,
                 onAddMembers = { showAddMembers = true },
                 onGroupInfo = { showGroupInfo = true }
             )

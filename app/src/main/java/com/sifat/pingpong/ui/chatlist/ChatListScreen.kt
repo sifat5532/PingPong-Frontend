@@ -148,7 +148,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit, modifier: Modifier = Modifi
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(
-                        chat.lastMessage,
+                        if (chat.hasLeft) "You are no longer in this group" else chat.lastMessage,
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,

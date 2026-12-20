@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.chat.ConversationSession
@@ -56,6 +57,7 @@ fun ConversationScreen(
     isGroup: Boolean = false,              // <-- ADD
     onAddMembers: () -> Unit = {},         // <-- ADD
     onGroupInfo: () -> Unit = {},          // <-- ADD
+    isLeft: Boolean = false,               // true = I'm not in this group any more: read-only
     modifier: Modifier = Modifier,
 ) {
     val isReal = peerName != null // false = the old dummy-data path
@@ -81,6 +83,7 @@ fun ConversationScreen(
     } else chat
     val status = when {
         liveChat.isTyping -> "typing…"
+        isLeft -> "You are no longer in this group"
         isGroup -> "Group chat"
         liveChat.isOnline -> "online"
         isReal -> lastSeenLabel(presence?.lastSeenAtMillis)
@@ -90,9 +93,10 @@ fun ConversationScreen(
     // ---- safety net for conversation:openOrExit ----
     // Normal open/exit already happen in PingPongApp. This covers the cases where the screen
     // appears/disappears without them: rotation and the app being restored after the process died.
-    DisposableEffect(chatId, isReal) {
-        if (isReal) ConversationSession.attach(chatId)
-        onDispose { if (isReal) ConversationSession.detach(chatId) }
+    DisposableEffect(chatId, isReal, isLeft) {
+        val track = isReal && !isLeft // a group I left can't be opened on the server
+        if (track) ConversationSession.attach(chatId)
+        onDispose { if (track) ConversationSession.detach(chatId) }
     }
 
     // ---- our typing: only when the message field goes empty <-> not empty ----
@@ -100,7 +104,7 @@ fun ConversationScreen(
     // (back, Home, recents), and "start" again after re-opening. The text stays in the field.
     val hasText = draft.isNotBlank()
     LaunchedEffect(chatId, isReal, hasText) {
-        if (isReal) ConversationSession.setComposing(chatId, hasText)
+        if (isReal && !isLeft) ConversationSession.setComposing(chatId, hasText)
     }
 
     // list = [date chip] + messages + [typing bubble]
@@ -125,7 +129,7 @@ fun ConversationScreen(
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ConversationTopBar(
             chat = liveChat, status = status, peerPic = peerPic, onBack = onBack,
-            isGroup = isGroup, onAddMembers = onAddMembers, onGroupInfo = onGroupInfo
+            isGroup = isGroup, onAddMembers = onAddMembers, onGroupInfo = onGroupInfo, isLeft = isLeft
         )
 
         LazyColumn(
@@ -143,12 +147,16 @@ fun ConversationScreen(
             }
         }
 
-        MessageComposer(
-            draft = draft,
-            onDraftChange = { draft = it },
-            onSend = sendMessage,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-        )
+        if (isLeft) {
+            LeftGroupBar()
+        } else {
+            MessageComposer(
+                draft = draft,
+                onDraftChange = { draft = it },
+                onSend = sendMessage,
+                modifier = Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            )
+        }
     }
 }
 
@@ -167,7 +175,7 @@ private fun lastSeenLabel(millis: Long?): String {
 @Composable
 private fun ConversationTopBar(
     chat: Chat, status: String, peerPic: String?, onBack: () -> Unit,
-    isGroup: Boolean, onAddMembers: () -> Unit, onGroupInfo: () -> Unit,
+    isGroup: Boolean, onAddMembers: () -> Unit, onGroupInfo: () -> Unit, isLeft: Boolean,
 ) {
     val cs = MaterialTheme.colorScheme
     val highlight = chat.isTyping || chat.isOnline
@@ -198,8 +206,10 @@ private fun ConversationTopBar(
                 }
             }
             if (isGroup) {
-                IconButton(onClick = onAddMembers) { Icon(Icons.Default.PersonAdd, "Add members") }
-                IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, "Group info") }
+                if (!isLeft) { // the server would refuse both for a group I'm not in
+                    IconButton(onClick = onAddMembers) { Icon(Icons.Default.PersonAdd, "Add members") }
+                    IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, "Group info") }
+                }
             } else {
                 IconButton(onClick = { /* TODO voice call */ }) { Icon(Icons.Default.Call, "Voice call") }
                 IconButton(onClick = { /* TODO video call */ }) { Icon(Icons.Default.Videocam, "Video call") }
@@ -339,5 +349,19 @@ private fun MessageComposer(
         ) {
             Icon(Icons.AutoMirrored.Filled.Send, "Send")
         }
+    }
+}
+
+@Composable
+private fun LeftGroupBar() {
+    val cs = MaterialTheme.colorScheme
+    Surface(color = cs.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "You can't send messages to this group because you are no longer a member.",
+            modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 16.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
     }
 }

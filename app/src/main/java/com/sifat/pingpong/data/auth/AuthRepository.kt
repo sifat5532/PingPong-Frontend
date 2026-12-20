@@ -118,6 +118,23 @@ object AuthRepository {
         }.await()
     }
 
+    /**
+     * Saves the new dp file name (answer of POST /profile/uploadDP) into the session, so the Profile
+     * and Edit profile screens show it. Takes the refresh lock so it can't overwrite a token refresh.
+     */
+    suspend fun updateProfilePicture(fileName: String) {
+        refreshMutex.withLock {
+            val current = _session.value ?: return
+            val updated = current.copy(profilePicture = fileName)
+            try {
+                store.save(updated)
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't store the new profile picture", e) // still shown, saved at the next login
+            }
+            _session.value = updated
+        }
+    }
+
     // ===== ADD FROM HERE =====
 
     /**
