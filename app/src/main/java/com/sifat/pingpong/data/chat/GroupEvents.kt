@@ -17,7 +17,6 @@ data class GroupRemoval(val conversationId: Int, val reason: String)
 
 /**
  * Handles the group events the server pushes to me (backend group.service.js / chat.service.js):
- *  conversation:new (type group)   -> I was added to a group (or created one on another device)
  *  group:members_added / group:admin_changed / group:member_removed -> reload the group
  *  group:removed                   -> I left (other device) or was kicked
  *  group:deleted                   -> an admin deleted the group
@@ -49,9 +48,7 @@ object GroupEvents {
         if (conversationId <= 0) return
 
         val handled = when (event.event) {
-            "conversation:new" ->
-                if (data.optString("type") == "group") reload(conversationId) else false
-            "group:members_added", "group:admin_changed", "group:member_removed" ->
+    "group:members_added", "group:admin_changed", "group:member_removed" ->
                 reload(conversationId)
             "group:removed" -> {
                 val reason = data.optString("reason", "left")

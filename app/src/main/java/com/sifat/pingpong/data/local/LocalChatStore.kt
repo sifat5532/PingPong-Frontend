@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.text.format.DateUtils
 import android.util.Log
 import com.sifat.pingpong.data.chat.GroupMember
+import com.sifat.pingpong.data.chat.ConversationInfo      // <-- ADD
 import com.sifat.pingpong.data.chat.SyncConversation      // <-- ADD
 import com.sifat.pingpong.data.chat.SyncUser              // <-- ADD
 import com.sifat.pingpong.data.user.UserSummary
@@ -465,6 +466,212 @@ object LocalChatStore {
         }
     }
     // ===== ADD UNTIL HERE =====
+
+    // ===== ADD FROM HERE =====
+/**
+ * Stores a 'convoparticipants:info' (conversation, members, users, devices). Safe to run again
+ * and for things the database already knows (same conversation, same users, same devices):
+ * everything is inserted-or-refreshed, local-only fields (last_seq, pin, draft, is_blocked...)
+ * and receipt watermarks are kept.
+ *
+ * If [ConversationInfo.users] is empty (FCM push, before the HTTP call) only the conversation
+ * row is saved. Otherwise it also makes the members and the devices of those members equal to
+ * what the server says (members who are not listed = left, devices not listed = revoked).
+ *
+ * @return true when this conversation is new for me (not in the database yet, or I had left it).
+ */
+suspend fun saveConversationInfo(myUserId: Int, info: ConversationInfo): Boolean {
+    val brandNew = withContext(Dispatchers.IO) {
+        synchronized(LocalDatabase) {
+            val db = LocalDatabase.database()
+            val now = System.currentTimeMillis()
+            val full = info.users.isNotEmpty()
+            db.beginTransaction()
+            try {
+                val isNew = isNewForMe(db, info.conversationId)
+
+                // 1) users (new ones are inserted, known ones refreshed; is_blocked/last_seen_at kept)
+                for (u in info.users) {
+                    val values = ContentValues().apply {
+                        put("user_id", u.userId)
+                        put("username", u.username)
+                        put("name", u.name)
+                        put("bio", u.bio)
+                        put("profile_pic", u.profilePic)
+                        put("updated_at", now)
+                    }
+                    val inserted = db.insertWithOnConflict("users", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                    if (inserted == -1L) {
+                        values.remove("user_id")
+                        db.update("users", values, "user_id = ?", arrayOf(u.userId.toString()))
+                    }
+                }
+
+                // 2) the conversation row
+                val peerId: Int? = when {
+                    info.type != "direct" -> null
+                    full -> info.users.firstOrNull { it.userId != myUserId }?.userId
+                    else -> info.creatorId?.takeIf { it != myUserId } // push only: the creator is my peer
+                }
+                val createdBy: Int? = if (info.type == "group") info.creatorId else null
+                val conversationValues = ContentValues().apply {
+                    put("conversation_id", info.conversationId)
+                    put("type", info.type)
+                    put("peer_user_id", peerId)
+                    put("name", info.name)
+                    put("created_by", createdBy)
+                    put("created_at", now)
+                }
+                db.insertWithOnConflict("conversations", null, conversationValues, SQLiteDatabase.CONFLICT_IGNORE)
+                db.execSQL(
+                    "UPDATE conversations SET type = ?, peer_user_id = COALESCE(?, peer_user_id), " +
+                            "name = COALESCE(?, name), created_by = COALESCE(?, created_by), left_at = NULL " +
+                            "WHERE conversation_id = ?",
+                    arrayOf<Any?>(info.type, peerId, info.name, createdBy, info.conversationId)
+                )
+
+                if (full) {
+                    // 3) members
+                    for (u in info.users) {
+                        val memberValues = ContentValues().apply {
+                            put("conversation_id", info.conversationId)
+                            put("user_id", u.userId)
+                            put("role", u.role)
+                            put("joined_at", u.joinedAt)
+                        }
+                        db.insertWithOnConflict(
+                            "conversation_members", null, memberValues, SQLiteDatabase.CONFLICT_IGNORE
+                        )
+                        db.execSQL(
+                            "UPDATE conversation_members SET role = ?, joined_at = COALESCE(?, joined_at), " +
+                                    "left_at = NULL WHERE conversation_id = ? AND user_id = ?",
+                            arrayOf<Any?>(u.role, u.joinedAt, info.conversationId, u.userId)
+                        )
+                    }
+                    // the server lists active members only: anybody else is gone
+                    val userIds = info.users.map { it.userId }
+                    db.execSQL(
+                        "UPDATE conversation_members SET left_at = ?, role = 'member' " +
+                                "WHERE conversation_id = ? AND left_at IS NULL " +
+                                "AND user_id NOT IN (${placeholders(userIds.size)})",
+                        arrayOf<Any?>(now, info.conversationId, *userIds.toTypedArray())
+                    )
+
+                    // 4) devices (insert new, refresh known ones, un-revoke a device that is listed again)
+                    for (d in info.devices) {
+                        val deviceValues = ContentValues().apply {
+                            put("device_id", d.deviceId)
+                            put("user_id", d.userId)
+                            put("public_key", d.publicKey)
+                            put("device_name", d.deviceName)
+                            put("platform", d.platform)
+                            put("is_revoked", 0)
+                            put("fetched_at", now)
+                        }
+                        db.insertWithOnConflict("user_devices", null, deviceValues, SQLiteDatabase.CONFLICT_IGNORE)
+                        db.execSQL(
+                            "UPDATE user_devices SET user_id = ?, public_key = ?, device_name = ?, platform = ?, " +
+                                    "is_revoked = 0, fetched_at = ? WHERE device_id = ?",
+                            arrayOf<Any?>(d.userId, d.publicKey, d.deviceName, d.platform, now, d.deviceId)
+                        )
+                    }
+                    // a device of these users that the server doesn't list any more is logged out
+                    val deviceIds = info.devices.map { it.deviceId }
+                    val revoke = StringBuilder(
+                        "UPDATE user_devices SET is_revoked = 1, fetched_at = ? " +
+                                "WHERE is_revoked = 0 AND user_id IN (${placeholders(userIds.size)})"
+                    )
+                    if (deviceIds.isNotEmpty()) {
+                        revoke.append(" AND device_id NOT IN (${placeholders(deviceIds.size)})")
+                    }
+                    db.execSQL(
+                        revoke.toString(),
+                        arrayOf<Any?>(now, *userIds.toTypedArray(), *deviceIds.toTypedArray())
+                    )
+                }
+
+                db.setTransactionSuccessful()
+                isNew
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+    _changes.tryEmit(Unit)
+    return brandNew
+}
+
+// not in the database yet, or I had left it (then I was added again)
+private fun isNewForMe(db: SQLiteDatabase, conversationId: Int): Boolean =
+    db.rawQuery(
+        "SELECT left_at FROM conversations WHERE conversation_id = ?",
+        arrayOf(conversationId.toString())
+    ).use { c -> !c.moveToFirst() || !c.isNull(0) }
+
+private fun placeholders(count: Int): String = List(count) { "?" }.joinToString(",")
+
+/** type / name / creator of a conversation that is already saved (no members). null = unknown. */
+suspend fun loadConversationHeader(conversationId: Int): ConversationInfo? = withContext(Dispatchers.IO) {
+    try {
+        synchronized(LocalDatabase) {
+            LocalDatabase.database().rawQuery(
+                "SELECT type, name, created_by FROM conversations WHERE conversation_id = ?",
+                arrayOf(conversationId.toString())
+            ).use { c ->
+                if (!c.moveToFirst()) null
+                else ConversationInfo(
+                    conversationId = conversationId,
+                    type = c.getString(0),
+                    creatorId = if (c.isNull(2)) null else c.getInt(2),
+                    name = c.getString(1),
+                )
+            }
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Couldn't read the conversation", e)
+        null
+    }
+}
+
+// Conversations whose members/devices could not be downloaded yet (push arrived while offline).
+private const val PENDING_KEY = "pending_participants"
+
+suspend fun pendingParticipantIds(): List<Int> = withContext(Dispatchers.IO) {
+    try {
+        synchronized(LocalDatabase) { readPending(LocalDatabase.database()).toList() }
+    } catch (e: Exception) {
+        Log.e(TAG, "Couldn't read the pending list", e)
+        emptyList()
+    }
+}
+
+suspend fun setParticipantsPending(conversationId: Int, pending: Boolean) {
+    withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val current = readPending(db)
+                val changed = if (pending) current.add(conversationId) else current.remove(conversationId)
+                if (changed) {
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                        arrayOf<Any>(PENDING_KEY, current.joinToString(","))
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't update the pending list", e)
+        }
+    }
+}
+
+private fun readPending(db: SQLiteDatabase): MutableSet<Int> =
+    db.rawQuery("SELECT value FROM kv WHERE key = ?", arrayOf(PENDING_KEY)).use { c ->
+        if (c.moveToFirst()) {
+            c.getString(0).orEmpty().split(',').mapNotNull { it.toIntOrNull() }.toMutableSet()
+        } else mutableSetOf()
+    }
+// ===== ADD UNTIL HERE =====
 
     /** Highest conversation_seq we know for this conversation (0 if unknown). */
     suspend fun lastSeq(conversationId: Int): Int = withContext(Dispatchers.IO) {

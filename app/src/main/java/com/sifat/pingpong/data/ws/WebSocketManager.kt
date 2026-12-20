@@ -46,7 +46,7 @@ data class WsResponse(val success: Boolean, val data: JSONObject?) {
 
 /**
  * Something the server pushed (backend "trigger" / "event"), e.g. message:receive, message:delivered,
- * message:seen, typing:startOrEnd, presence:update, conversation:new, message:receipts_status.
+ * message:seen, typing:startOrEnd, presence:update, convoparticipants:info, message:receipts_status.
  * If [ackId] is not null the server waits for [WebSocketManager.ack] (see backend ack.js).
  */
 data class WsEvent(val event: String, val data: JSONObject?, val ackId: String?)

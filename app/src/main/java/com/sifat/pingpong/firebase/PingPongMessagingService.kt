@@ -1,18 +1,11 @@
 package com.sifat.pingpong.firebase
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import com.sifat.pingpong.MainActivity
+import com.sifat.pingpong.firebase.push.PushRouter
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class PingPongMessagingService : FirebaseMessagingService() {
 
@@ -22,60 +15,23 @@ class PingPongMessagingService : FirebaseMessagingService() {
     }
 
     /**
-     * Your backend sends DATA-ONLY messages with android.priority = 'high',
-     * so this is called both in foreground and background (even in Doze), and we build the
-     * notification ourselves.
-     * Keep the work here tiny (you only have a few seconds). Later: fetch the real message over
-     * HTTP, then show the notification.
+     * The backend sends DATA-ONLY, high-priority messages, so this runs in the foreground and the
+     * background (even in Doze). It runs on a background thread, and the process may be killed
+     * soon after it returns, so the work is finished here (with a time limit) before returning.
+     * Which code does the work is decided by PushRouter (data["type"]).
      */
     override fun onMessageReceived(message: RemoteMessage) {
-        val priorityName = when (message.priority) {
-            RemoteMessage.PRIORITY_HIGH -> "HIGH"
-            RemoteMessage.PRIORITY_NORMAL -> "NORMAL"
-            else -> "UNKNOWN"
+        Log.d(TAG, "FCM received. priority=${message.priority} type=${message.data["type"]}")
+        runBlocking {
+            val finished = withTimeoutOrNull(WORK_LIMIT_MS) {
+                PushRouter.route(applicationContext, message.data)
+            }
+            if (finished == null) Log.w(TAG, "Push handling took too long and was cancelled")
         }
-        Log.d(TAG, "FCM received. priority=$priorityName data=${message.data}")
-
-        val data = message.data
-        showNotification(
-            title = data["title"] ?: "PingPong",
-            body = data["body"] ?: "New message"
-        )
-    }
-
-    private fun showNotification(title: String, body: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
-
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Messages", NotificationManager.IMPORTANCE_HIGH)
-        )
-
-        val openApp = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_chat) // TODO: replace with the app icon
-            .setContentTitle(title)
-            .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(openApp)
-            .build()
-
-        NotificationManagerCompat.from(this).notify(
-            System.currentTimeMillis().toInt(),
-            notification
-        )
     }
 
     companion object {
         private const val TAG = "PingPongFcm"
-        private const val CHANNEL_ID = "messages"
+        private const val WORK_LIMIT_MS = 18_000L // FCM gives about 20 seconds
     }
 }

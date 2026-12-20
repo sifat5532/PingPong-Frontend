@@ -25,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
+import com.sifat.pingpong.data.chat.ConversationInfoRepository   // <-- ADD
 import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
@@ -53,7 +54,8 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
                     LocalDatabase.ensureForUser(s.userId, s.deviceId)
-                    ConversationSync.syncIfNeeded()          // <-- ADD
+                    ConversationSync.syncIfNeeded()
+                    ConversationInfoRepository.retryPending()      // <-- ADD
                 } catch (e: Exception) {
                     Log.e("PingPongDb", "Couldn't prepare the local database", e)
                 }
@@ -63,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
         ConversationSession.start()   // must come BEFORE WebSocketManager.start()
         GroupEvents.start()           // also BEFORE WebSocketManager.start()
+        ConversationInfoRepository.start(applicationContext)   // <-- ADD (also BEFORE WebSocketManager.start())
         WebSocketManager.start()
 
         setContent {
