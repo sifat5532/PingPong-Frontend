@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -20,11 +21,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.local.LocalDatabase
+import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
 import com.sifat.pingpong.ui.auth.AuthFlow
 import com.sifat.pingpong.ui.PingPongApp
 import com.sifat.pingpong.ui.theme.PingPongTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -36,12 +42,29 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestRuntimePermissionsIfNeeded()
         AuthRepository.init(applicationContext)
+
+        // ===== ADD FROM HERE =====
+        LocalDatabase.init(applicationContext)
+        // App restarted while logged in: make sure the database exists and belongs to this user.
+        AuthRepository.session.value?.let { s ->
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    LocalDatabase.ensureForUser(s.userId, s.deviceId)
+                } catch (e: Exception) {
+                    Log.e("PingPongDb", "Couldn't prepare the local database", e)
+                }
+            }
+        }
+        // ===== ADD UNTIL HERE =====
+
         WebSocketManager.start()
 
         setContent {
             val systemDark = isSystemInDarkTheme()
-            // Starts from the system theme; the Profile tab switch changes it. (Not persisted yet.)
-            var darkTheme by rememberSaveable { mutableStateOf(systemDark) }
+            // First launch: follow the system theme. After that: the saved choice from the Profile tab.
+            var darkTheme by rememberSaveable {
+                mutableStateOf(ThemePreference.load(this@MainActivity) ?: systemDark)
+            }
 
             // Keeps status/navigation bar icon colors in sync with the manual toggle
             DisposableEffect(darkTheme) {
@@ -67,7 +90,10 @@ class MainActivity : ComponentActivity() {
                 } else {
                     PingPongApp(
                         darkTheme = darkTheme,
-                        onDarkThemeChange = { darkTheme = it }
+                        onDarkThemeChange = {
+                            darkTheme = it
+                            ThemePreference.save(this@MainActivity, it)
+                        }
                     )
                 }
 

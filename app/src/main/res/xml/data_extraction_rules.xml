@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="pingpong_secure.xml" />
+        <exclude domain="database" path="pingpong.db" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="pingpong_secure.xml" />
+        <exclude domain="database" path="pingpong.db" />
     </device-transfer>
 </data-extraction-rules>
