@@ -15,14 +15,19 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +53,7 @@ fun ProfileScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     val isDebuggable = remember {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }
@@ -104,7 +110,6 @@ fun ProfileScreen(
             )
         }
 
-        // ===== ADD FROM HERE =====
         Spacer(Modifier.height(20.dp))
         SectionLabel("Session")
         SettingsCard {
@@ -112,7 +117,25 @@ fun ProfileScreen(
                 icon = Icons.AutoMirrored.Filled.Logout,
                 title = "Log out",
                 subtitle = "Sign out of this device",
-                onClick = { scope.launch { AuthRepository.logout() } }
+                onClick = { showLogoutConfirm = true }
+            )
+        }
+
+        // ===== ADD FROM HERE =====
+        if (showLogoutConfirm) {
+            AlertDialog(
+                onDismissRequest = { showLogoutConfirm = false },
+                title = { Text("Log out?") },
+                text = { Text("You will be signed out of this device.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showLogoutConfirm = false
+                        scope.launch { AuthRepository.logout() }
+                    }) { Text("Log out", color = cs.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLogoutConfirm = false }) { Text("Cancel") }
+                }
             )
         }
         // ===== ADD UNTIL HERE =====

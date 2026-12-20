@@ -50,6 +50,12 @@ internal object AuthApi {
     fun logout(refreshToken: String, accessToken: String): ApiResponse =
         post("/auth/logout", JSONObject().put("refresh_token", refreshToken), bearer = accessToken)
 
+    // ===== ADD FROM HERE =====
+    @Throws(IOException::class)
+    fun refreshToken(refreshToken: String): ApiResponse =
+        post("/auth/refresh-token", JSONObject().put("refresh_token", refreshToken))
+    // ===== ADD UNTIL HERE =====
+
     @Throws(IOException::class)
     private fun post(path: String, body: JSONObject, bearer: String? = null): ApiResponse {
         val conn = URL(AppConfig.BASE_URL + path).openConnection() as HttpURLConnection

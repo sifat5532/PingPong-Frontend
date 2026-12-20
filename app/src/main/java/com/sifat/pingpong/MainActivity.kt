@@ -10,6 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,6 +70,24 @@ class MainActivity : ComponentActivity() {
                         onDarkThemeChange = { darkTheme = it }
                     )
                 }
+
+                // ===== ADD FROM HERE =====
+                // The server rejected our refresh token (expired / reused / device logged out).
+                // The user can't dismiss this: tapping the button performs the logout.
+                val sessionEnded by AuthRepository.sessionEnded.collectAsState()
+                if (sessionEnded) {
+                    AlertDialog(
+                        onDismissRequest = { },
+                        title = { Text("Session ended") },
+                        text = { Text("Please log in again.") },
+                        confirmButton = {
+                            TextButton(onClick = { AuthRepository.acknowledgeSessionEnded() }) {
+                                Text("Log in")
+                            }
+                        }
+                    )
+                }
+                // ===== ADD UNTIL HERE =====
             }
         }
     }

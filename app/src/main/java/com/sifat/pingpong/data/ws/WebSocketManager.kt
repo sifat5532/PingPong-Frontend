@@ -3,6 +3,7 @@ package com.sifat.pingpong.data.ws
 import android.util.Log
 import com.sifat.pingpong.config.AppConfig
 import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.auth.RefreshResult
 import com.sifat.pingpong.data.auth.Session
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +64,7 @@ object WebSocketManager {
     private const val TOKEN_MARGIN_MS = 10_000L      // don't connect with a token about to expire
     private const val MAX_BACKOFF_MS = 30_000L
     private const val CLOSE_REPLACED = 4000          // backend: "replaced by newer connection"
+    private const val MAX_AUTH_FAILURES = 2          // 401s in a row before giving up
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -75,11 +77,13 @@ object WebSocketManager {
     private val lock = Any()
     private val generation = AtomicLong(0)       // each connection gets an id; callbacks of old ones are ignored
     private val attempt = AtomicInteger(0)
+    private val authFailures = AtomicInteger(0)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<WsResponse>>()
 
     private var socket: WebSocket? = null        // guarded by lock
     private var started = false                  // guarded by lock
     private var reconnectJob: Job? = null        // guarded by lock
+    private var refreshJob: Job? = null          // guarded by lock
     private var backgroundJob: Job? = null       // main thread only
 
     private val foreground = MutableStateFlow(false)
@@ -109,6 +113,7 @@ object WebSocketManager {
     }
 
     fun onAppForeground() {
+        authFailures.set(0)
         backgroundJob?.cancel()
         backgroundJob = null
         foreground.value = true
@@ -166,10 +171,11 @@ object WebSocketManager {
                         reconnectJob?.isActive != true
                 if (idle) connect(session)
             } else {
-                if (fg && session != null) {
-                    Log.w(TAG, "Access token expired, not connecting (token refresh isn't implemented yet)")
-                }
                 disconnect()
+                if (fg && session != null) {
+                    // access token expired: refresh it; the new session triggers reconcile() again
+                    refreshTokenThenConnect(session.accessToken)
+                }
             }
         }
     }
@@ -218,8 +224,7 @@ object WebSocketManager {
                     when {
                         socket != null -> Unit
                         !foreground.value || session == null -> Unit
-                        !isTokenValid(session) ->
-                            Log.w(TAG, "Access token expired, not reconnecting (token refresh isn't implemented yet)")
+                        !isTokenValid(session) -> refreshTokenThenConnect(session.accessToken)
                         else -> connect(session)
                     }
                 }
@@ -233,6 +238,25 @@ object WebSocketManager {
         }
     }
 
+    // ===== ADD FROM HERE =====
+    /** Gets a new access token, then connects. Only one refresh runs at a time. */
+    private fun refreshTokenThenConnect(staleAccessToken: String) {
+        synchronized(lock) {
+            if (refreshJob?.isActive == true) return
+            refreshJob = scope.launch {
+                when (AuthRepository.refreshAccessToken(staleAccessToken)) {
+                    // reconcile() is safe to call twice: it only connects when nothing is connected/connecting
+                    RefreshResult.REFRESHED -> reconcile(AuthRepository.session.value, foreground.value)
+                    // session is now null, the session flow makes reconcile() disconnect
+                    RefreshResult.SESSION_ENDED -> Log.w(TAG, "Session ended, the user has to log in again")
+                    // network / server problem: try again with backoff
+                    RefreshResult.FAILED -> scheduleReconnect()
+                }
+            }
+        }
+    }
+    // ===== ADD UNTIL HERE =====
+
     // ---------------------------------------------------------------------------------------
     // Callbacks (run on OkHttp threads). [id] identifies the connection they belong to.
     // ---------------------------------------------------------------------------------------
@@ -242,6 +266,7 @@ object WebSocketManager {
             if (generation.get() != id) return
             socket = webSocket
             attempt.set(0)
+            authFailures.set(0)
             _state.value = WsState.CONNECTED
         }
         Log.d(TAG, "Connected")
@@ -257,7 +282,16 @@ object WebSocketManager {
         failPending("Connection lost")
         Log.w(TAG, "Connection lost: $why")
         when {
-            httpCode == 401 -> Log.w(TAG, "Server rejected the token (401), not retrying")
+            httpCode == 401 -> {
+                // token rejected: expired, or this device was logged out. Refresh (the refresh call
+                // itself tells us if the device is logged out), but give up if it keeps happening.
+                if (authFailures.incrementAndGet() <= MAX_AUTH_FAILURES) {
+                    val stale = AuthRepository.session.value?.accessToken
+                    if (stale != null) refreshTokenThenConnect(stale)
+                } else {
+                    Log.w(TAG, "Server keeps rejecting the token (401), giving up until the app is reopened")
+                }
+            }
             closeCode == CLOSE_REPLACED -> Log.w(TAG, "Replaced by a newer connection, not retrying")
             else -> scheduleReconnect()
         }
