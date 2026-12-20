@@ -1,438 +1,542 @@
-## A2. NEW FILE: `LocalDatabase.kt`
+## 1. NEW FILE: `LocalChatStore.kt`
 
-Right-click `com.sifat.pingpong.data` → **New → Package** → `local`. Then create the file below.
+Right-click `com.sifat.pingpong.data.local` → **New → Kotlin Class/File** → **Object** → name it `LocalChatStore`, then replace its content with:
 
-Path: `app/src/main/java/com/sifat/pingpong/data/local/LocalDatabase.kt`
+Path: `app/src/main/java/com/sifat/pingpong/data/local/LocalChatStore.kt`
 
 ```kotlin
 package com.sifat.pingpong.data.local
 
 import android.content.ContentValues
-import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import android.text.format.DateUtils
 import android.util.Log
-import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.user.UserSummary
+import com.sifat.pingpong.ui.model.Chat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * The one local database of this phone (file: databases/pingpong.db). It belongs to ONE account.
- *
- *  - login, database missing            -> created from assets/pingpong_schema_v1.sql
- *  - login, same account as the owner   -> kept as it is (only account.device_id is updated,
- *                                          because every login gets a new device id from the server)
- *  - login, a different account         -> the old database is deleted and a new one is created
- *  - logout                             -> nothing happens, the database stays
- *
- * Blocking calls: use them from Dispatchers.IO.
+ * Reads/writes the chats in the local SQLite database (users, conversations, conversation_members).
+ * Every function runs on Dispatchers.IO. The lock on [LocalDatabase] keeps them from running while
+ * LocalDatabase.ensureForUser() closes and reopens the database (login / app start).
  */
-object LocalDatabase {
+object LocalChatStore {
 
-    private const val TAG = "PingPongDb"
-    private const val DB_NAME = "pingpong.db"
-    private const val DB_VERSION = 1 // same as "PRAGMA user_version = 1" in the schema file
-    private const val SCHEMA_ASSET = "pingpong_schema_v1.sql"
+    private const val TAG = "PingPongChatStore"
 
-    private lateinit var appContext: Context
-    private var helper: DbHelper? = null
+    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
-    /** Call once (MainActivity.onCreate). */
-    fun init(context: Context) {
-        if (::appContext.isInitialized) return
-        appContext = context.applicationContext
-    }
+    /** Emits every time the chat list in the database changed, so the UI reloads it. */
+    val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
     /**
-     * Makes sure the database exists and belongs to [userId]. Call it right after a successful
-     * login, and once at app start when a session already exists.
+     * Saves the person we just started a direct conversation with, the conversation itself and its
+     * two members (me + the peer). Safe to call again for a conversation that already exists:
+     * the peer's profile is refreshed, nothing is duplicated, and is_blocked / last_seen_at are kept.
      */
-    @Synchronized
-    fun ensureForUser(userId: Int, deviceId: Int) {
-        closeHelper()
-
-        var db = try {
-            openDb()
-        } catch (e: Exception) {
-            Log.e(TAG, "Local database is unreadable, recreating it", e)
-            closeHelper()
-            appContext.deleteDatabase(DB_NAME)
-            openDb()
-        }
-
-        val owner = runCatching { readOwner(db) } // Result<Int?>
-        when {
-            owner.isFailure || (owner.getOrNull() != null && owner.getOrNull() != userId) -> {
-                // unreadable, or it belongs to another account: start from zero
-                Log.d(TAG, "Database belongs to another account (or is broken): deleting it")
-                closeHelper()
-                appContext.deleteDatabase(DB_NAME) // also removes the -journal file
-                db = openDb()
-                insertAccount(db, userId, deviceId)
-            }
-            owner.getOrNull() == null -> insertAccount(db, userId, deviceId) // brand-new database
-            else -> updateDeviceId(db, deviceId) // same account logging in again
-        }
-    }
-
-    /** The open database of the logged-in user. Never call it on the main thread. */
-    @Synchronized
-    fun database(): SQLiteDatabase {
-        helper?.let { return it.writableDatabase }
-        val s = AuthRepository.session.value
-            ?: error("Nobody is logged in, so there is no local database to open")
-        ensureForUser(s.userId, s.deviceId)
-        return helper!!.writableDatabase
-    }
-
-    // ---------------------------------------------------------------------------------------
-
-    private fun openDb(): SQLiteDatabase {
-        val h = DbHelper(appContext)
-        val db = h.writableDatabase // creates the file + schema when it doesn't exist yet
-        helper = h
-        return db
-    }
-
-    private fun closeHelper() {
-        helper?.close()
-        helper = null
-    }
-
-    private fun readOwner(db: SQLiteDatabase): Int? =
-        db.rawQuery("SELECT user_id FROM account WHERE id = 1", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else null
-        }
-
-    private fun insertAccount(db: SQLiteDatabase, userId: Int, deviceId: Int) {
-        val values = ContentValues().apply {
-            put("id", 1)
-            put("user_id", userId)
-            put("device_id", deviceId)
-            put("created_at", System.currentTimeMillis())
-        }
-        db.insertOrThrow("account", null, values)
-    }
-
-    private fun updateDeviceId(db: SQLiteDatabase, deviceId: Int) {
-        val values = ContentValues().apply { put("device_id", deviceId) }
-        db.update("account", values, "id = 1", null)
-    }
-
-    // ---------------------------------------------------------------------------------------
-
-    private class DbHelper(private val context: Context) :
-        SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
-
-        // "PRAGMA foreign_keys = ON" must be set on every connection (the schema file says so)
-        override fun onConfigure(db: SQLiteDatabase) {
-            super.onConfigure(db)
-            db.setForeignKeyConstraintsEnabled(true)
-        }
-
-        override fun onCreate(db: SQLiteDatabase) {
-            val script = context.assets.open(SCHEMA_ASSET)
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
-            for (statement in SqlScript.split(script)) db.execSQL(statement)
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Schema v1 only. Future migrations go here, e.g. if (oldVersion < 2) { ... }
-        }
-    }
-}
-
-/**
- * Splits the schema file into single statements.
- * execSQL() runs ONE statement at a time, and the file has comments and triggers (a trigger
- * body contains ';' itself and only ends at "END;"), so a plain split(";") would break it.
- */
-internal object SqlScript {
-
-    private val endsWithEnd = Regex("\\bEND$", RegexOption.IGNORE_CASE)
-
-    fun split(script: String): List<String> {
-        // 1) remove "-- ..." comments
-        val clean = script.lineSequence().joinToString("\n") { line ->
-            val i = line.indexOf("--")
-            if (i >= 0) line.substring(0, i) else line
-        }
-
-        // 2) cut at ';' (but not at a ';' inside a trigger body)
-        val statements = mutableListOf<String>()
-        val current = StringBuilder()
-        for (ch in clean) {
-            if (ch != ';') {
-                current.append(ch)
-                continue
-            }
-            val text = current.toString().trim()
-            val insideTrigger = text.startsWith("CREATE TRIGGER", ignoreCase = true) &&
-                    !endsWithEnd.containsMatchIn(text)
-            if (insideTrigger) {
-                current.append(ch)
-                continue
-            }
-            // PRAGMA lines are skipped: foreign keys are set in onConfigure, and
-            // user_version is set by SQLiteOpenHelper itself (DB_VERSION)
-            if (text.isNotEmpty() && !text.startsWith("PRAGMA", ignoreCase = true)) {
-                statements += text
-            }
-            current.clear()
-        }
-        return statements
-    }
-}
-```
-
-## A3. EDIT `AuthRepository.kt`
-
-File: `app/src/main/java/com/sifat/pingpong/data/auth/AuthRepository.kt`
-
-**A3.1 Import.** Add it directly above `import com.sifat.pingpong.firebase.FcmTokenHelper`:
-
-```kotlin
-import android.util.Log
-import com.sifat.pingpong.data.local.LocalDatabase        // <-- ADD
-import com.sifat.pingpong.firebase.FcmTokenHelper
-```
-
-**A3.2 The call.** In `private suspend fun doLogin(...)`, near the end, find the `store.save(session)` block and the `_session.value = session` line. Add the new block between them:
-
-```kotlin
-        try {
-            store.save(session)
-        } catch (e: Exception) {
-            return AuthResult.Failure("Couldn't store your login securely on this device.")
-        }
-
-        // ===== ADD FROM HERE =====
-        // Local database: kept for the same account, wiped and recreated for a different one.
-        // It runs BEFORE the session flips, so the database is ready when the main app appears.
-        try {
-            LocalDatabase.ensureForUser(session.userId, session.deviceId)
-        } catch (e: Exception) {
-            // Not fatal (the server login worked). It is retried when the database is needed next.
-            Log.e(TAG, "Couldn't prepare the local database", e)
-        }
-        // ===== ADD UNTIL HERE =====
-
-        _session.value = session
-        return AuthResult.Success
-```
-
-Do not touch `logout()`. Not deleting the database there is exactly what you asked for.
-
----
-
-# Part B: Dark mode resets after closing the app
-
-The cause is that `rememberSaveable` only survives rotation, not closing the app. The choice has to be saved on disk.
-
-## B1. NEW FILE: `ThemePreference.kt`
-
-Right-click `com.sifat.pingpong.data` → **New → Package** → `settings`. Then create:
-
-Path: `app/src/main/java/com/sifat/pingpong/data/settings/ThemePreference.kt`
-
-```kotlin
-package com.sifat.pingpong.data.settings
-
-import android.content.Context
-
-/** Remembers the dark/light choice made in the Profile tab. It stays after logout (it's a device setting). */
-object ThemePreference {
-
-    private const val PREFS_NAME = "pingpong_settings"
-    private const val KEY_DARK = "dark_theme"
-
-    /** null = the user never chose, so follow the system theme. */
-    fun load(context: Context): Boolean? {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return if (prefs.contains(KEY_DARK)) prefs.getBoolean(KEY_DARK, false) else null
-    }
-
-    fun save(context: Context, dark: Boolean) {
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_DARK, dark)
-            .apply()
-    }
-}
-```
-
-## B2. EDIT `MainActivity.kt` (database start-up and theme, all in one file)
-
-File: `app/src/main/java/com/sifat/pingpong/MainActivity.kt`
-
-**Imports.** Add these five lines in their places:
-
-```kotlin
-import android.os.Bundle
-import android.util.Log                                          // <-- ADD (after android.os.Bundle)
-```
-```kotlin
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope                         // <-- ADD (after ContextCompat)
-import com.sifat.pingpong.data.auth.AuthRepository
-import com.sifat.pingpong.data.local.LocalDatabase               // <-- ADD
-import com.sifat.pingpong.data.settings.ThemePreference          // <-- ADD
-import com.sifat.pingpong.data.ws.WebSocketManager
-```
-And these two at the very end of the import list, after `import com.sifat.pingpong.ui.theme.PingPongTheme`:
-```kotlin
-import kotlinx.coroutines.Dispatchers                            // <-- ADD
-import kotlinx.coroutines.launch                                 // <-- ADD
-```
-
-**`onCreate`.** Find these lines:
-
-```kotlin
-        AuthRepository.init(applicationContext)
-        WebSocketManager.start()
-```
-and put the new block between them:
-
-```kotlin
-        AuthRepository.init(applicationContext)
-
-        // ===== ADD FROM HERE =====
-        LocalDatabase.init(applicationContext)
-        // App restarted while logged in: make sure the database exists and belongs to this user.
-        AuthRepository.session.value?.let { s ->
-            lifecycleScope.launch(Dispatchers.IO) {
+    suspend fun saveDirectConversation(conversationId: Int, myUserId: Int, peer: UserSummary) {
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val now = System.currentTimeMillis()
+                db.beginTransaction()
                 try {
-                    LocalDatabase.ensureForUser(s.userId, s.deviceId)
-                } catch (e: Exception) {
-                    Log.e("PingPongDb", "Couldn't prepare the local database", e)
+                    // 1) the peer -> users table
+                    val userValues = ContentValues().apply {
+                        put("user_id", peer.userId)
+                        put("username", peer.username)
+                        put("name", peer.name)
+                        put("bio", peer.bio)
+                        put("profile_pic", peer.profilePicUrl)
+                        put("updated_at", now)
+                    }
+                    val inserted = db.insertWithOnConflict(
+                        "users", null, userValues, SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                    if (inserted == -1L) { // already known: only refresh the profile fields
+                        userValues.remove("user_id")
+                        db.update("users", userValues, "user_id = ?", arrayOf(peer.userId.toString()))
+                    }
+
+                    // 2) the conversation -> conversations table (the chat list reads this)
+                    val conversationValues = ContentValues().apply {
+                        put("conversation_id", conversationId)
+                        put("type", "direct")
+                        put("peer_user_id", peer.userId)
+                        put("created_at", now)
+                    }
+                    db.insertWithOnConflict(
+                        "conversations", null, conversationValues, SQLiteDatabase.CONFLICT_IGNORE
+                    )
+
+                    // 3) both members -> conversation_members table (receipts are stored here later)
+                    for (userId in listOf(myUserId, peer.userId)) {
+                        val memberValues = ContentValues().apply {
+                            put("conversation_id", conversationId)
+                            put("user_id", userId)
+                            put("role", "member")
+                            put("joined_at", now)
+                        }
+                        db.insertWithOnConflict(
+                            "conversation_members", null, memberValues, SQLiteDatabase.CONFLICT_IGNORE
+                        )
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
                 }
             }
+            _changes.tryEmit(Unit)
         }
-        // ===== ADD UNTIL HERE =====
+    }
 
-        WebSocketManager.start()
-```
-
-**Theme state.** Inside `setContent { ... }`, replace these three lines:
-
-```kotlin
-            val systemDark = isSystemInDarkTheme()
-            // Starts from the system theme; the Profile tab switch changes it. (Not persisted yet.)
-            var darkTheme by rememberSaveable { mutableStateOf(systemDark) }
-```
-with:
-
-```kotlin
-            val systemDark = isSystemInDarkTheme()
-            // First launch: follow the system theme. After that: the saved choice from the Profile tab.
-            var darkTheme by rememberSaveable {
-                mutableStateOf(ThemePreference.load(this@MainActivity) ?: systemDark)
+    /** Highest conversation_seq we know for this conversation (0 if unknown). */
+    suspend fun lastSeq(conversationId: Int): Int = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().rawQuery(
+                    "SELECT last_seq FROM conversations WHERE conversation_id = ?",
+                    arrayOf(conversationId.toString())
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
             }
-```
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't read last_seq", e)
+            0
+        }
+    }
 
-**Saving the choice.** Further down in the same file, replace:
-
-```kotlin
-                    PingPongApp(
-                        darkTheme = darkTheme,
-                        onDarkThemeChange = { darkTheme = it }
-                    )
-```
-with:
-
-```kotlin
-                    PingPongApp(
-                        darkTheme = darkTheme,
-                        onDarkThemeChange = {
-                            darkTheme = it
-                            ThemePreference.save(this@MainActivity, it)
+    /** The chat list for the UI: pinned first, then the newest activity first. */
+    suspend fun loadChatList(): List<Chat> = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val list = mutableListOf<Chat>()
+                db.rawQuery(
+                    """
+                    SELECT v.conversation_id,        -- 0
+                           v.type,                   -- 1
+                           v.name,                   -- 2 (group name)
+                           u.name,                   -- 3 (the other person's name)
+                           v.last_message_id,        -- 4
+                           v.last_message_body,      -- 5
+                           v.last_message_deleted_at,-- 6
+                           v.last_activity_at,       -- 7
+                           v.unread_count,           -- 8
+                           v.muted_until,            -- 9
+                           v.is_pinned               -- 10
+                      FROM v_chat_list v
+                      LEFT JOIN users u ON u.user_id = v.peer_user_id
+                     WHERE v.is_archived = 0 AND v.left_at IS NULL
+                     ORDER BY v.is_pinned DESC, v.last_activity_at DESC
+                    """.trimIndent(),
+                    null
+                ).use { c ->
+                    val now = System.currentTimeMillis()
+                    while (c.moveToNext()) {
+                        val hasLastMessage = !c.isNull(4)
+                        val isGroup = c.getString(1) == "group"
+                        val title = (if (isGroup) c.getString(2) else c.getString(3)) ?: "Unknown"
+                        val lastText = when {
+                            !hasLastMessage -> "No messages yet"
+                            !c.isNull(6) -> "This message was deleted"
+                            else -> c.getString(5) ?: ""
                         }
-                    )
-```
+                        list.add(
+                            Chat(
+                                id = c.getInt(0),
+                                name = title,
+                                lastMessage = lastText,
+                                time = if (hasLastMessage) formatTime(c.getLong(7)) else "",
+                                unreadCount = c.getInt(8),
+                                isMuted = !c.isNull(9) && c.getLong(9) > now,
+                                isPinned = c.getInt(10) == 1,
+                                // TODO: lastMessageStatus (ticks) comes from the v_message_status view
+                            )
+                        )
+                    }
+                }
+                list
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't load the chat list", e)
+            emptyList()
+        }
+    }
 
----
-
-# Part C: Text that stays dark in dark mode
-
-The cause is that a `Text` with no explicit color uses `LocalContentColor`, and that defaults to **black** unless a `Surface` or `Scaffold` is above it. The Chats list sits inside a `Scaffold`, so it looked fine. These screens sit outside one, so they stayed black:
-
-- Login and Register
-- New chat (the `user:search` list)
-- Edit profile
-- the conversation title
-
-One fix in the theme covers all of them.
-
-## C1. EDIT `Theme.kt`
-
-File: `app/src/main/java/com/sifat/pingpong/ui/theme/Theme.kt`
-
-**Imports.** Add these three next to the existing imports:
-
-```kotlin
-import androidx.compose.foundation.layout.fillMaxSize   // <-- ADD
-import androidx.compose.material3.Surface                // <-- ADD
-import androidx.compose.ui.Modifier                      // <-- ADD
-```
-
-**The function.** At the bottom of the file, replace the whole `PingPongTheme` function:
-
-```kotlin
-@Composable
-fun PingPongTheme(
-    darkTheme: Boolean,
-    content: @Composable () -> Unit
-) {
-    val scheme = (if (darkTheme) DarkColors else LightColors).animated()
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = Typography, // from the existing Type.kt
-        content = content
-    )
-}
-```
-with:
-
-```kotlin
-@Composable
-fun PingPongTheme(
-    darkTheme: Boolean,
-    content: @Composable () -> Unit
-) {
-    val scheme = (if (darkTheme) DarkColors else LightColors).animated()
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = Typography, // from the existing Type.kt
-    ) {
-        // FIX: without a Surface, every Text with no explicit color is BLACK (Compose's default
-        // content color), which is unreadable in dark mode. This makes the default text color
-        // follow the theme everywhere in the app.
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onBackground,
-            content = content
-        )
+    private fun formatTime(millis: Long): String {
+        val pattern = if (DateUtils.isToday(millis)) "h:mm a" else "MMM d"
+        return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(millis))
     }
 }
 ```
 
 ---
 
-# Part D (recommended): keep the database out of cloud backup
+## 2. REPLACE THE WHOLE FILE: `ConversationRepository.kt`
 
-Your manifest has `allowBackup="true"`. The database stores message text unencrypted, so Google's cloud backup could copy it. Your E2EE messages should not leave the phone that way. The lines below are the same kind of exclusion you already use for the session file.
+File: `app/src/main/java/com/sifat/pingpong/data/chat/ConversationRepository.kt`
 
-**`app/src/main/res/xml/backup_rules.xml`.** Add inside `<full-backup-content>`:
-```xml
-    <exclude domain="sharedpref" path="pingpong_secure.xml" />
-    <exclude domain="database" path="pingpong.db" />        <!-- ADD -->
+Select everything in this file and replace it with the code below. The changes are:
+- `startDirectConversation` now takes the whole `UserSummary` and saves it to SQLite right after `conversation:create` succeeds.
+- A new `openConversation(...)` function opens an existing chat from the chat list.
+- The `last_message_seq_num` TODO is gone, because the real local value is sent now.
+
+```kotlin
+package com.sifat.pingpong.data.chat
+
+import android.util.Log
+import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.local.LocalChatStore
+import com.sifat.pingpong.data.user.UserSummary
+import com.sifat.pingpong.data.ws.WebSocketManager
+import org.json.JSONArray
+import org.json.JSONObject
+
+sealed interface StartConversationResult {
+    data class Success(val conversationId: Int, val peerOnline: Boolean) : StartConversationResult
+    data class Failure(val message: String) : StartConversationResult
+}
+
+/** Talks to the backend's src/chat (websocket events 'conversation:create' and 'conversation:openOrExit'). */
+object ConversationRepository {
+
+    private const val TAG = "PingPongConvo"
+
+    /**
+     * 1) conversation:create (direct, one participant)
+     * 2) saves the peer + the conversation in the local SQLite database (so it shows in the chat list)
+     * 3) conversation:openOrExit with action = "open"
+     * Creating a direct conversation that already exists just returns the existing one.
+     */
+    suspend fun startDirectConversation(peer: UserSummary): StartConversationResult {
+        val created = WebSocketManager.request(
+            "conversation:create",
+            JSONObject()
+                .put("type", "direct")
+                .put("participants", JSONArray().put(peer.userId))
+        )
+        if (!created.success) {
+            return StartConversationResult.Failure(created.error ?: "Couldn't create the conversation.")
+        }
+        val createdData = created.data
+            ?: return StartConversationResult.Failure("The server sent an unexpected response.")
+        if (!createdData.optBoolean("created", false)) {
+            return StartConversationResult.Failure(
+                createdData.optString("message").takeIf { it.isNotBlank() }
+                    ?: "Couldn't create the conversation."
+            )
+        }
+        val conversationId = createdData.optInt("conversation_id", -1)
+        if (conversationId <= 0) {
+            return StartConversationResult.Failure("The server sent an unexpected response.")
+        }
+
+        // The conversation exists on the server now, so keep it locally even if "open" fails below
+        // (the user can then open it again from the chat list).
+        saveLocally(conversationId, peer)
+
+        return openOnServer(conversationId, LocalChatStore.lastSeq(conversationId))
+    }
+
+    /** Opens a conversation that is already in the chat list (conversation:openOrExit, "open"). */
+    suspend fun openConversation(conversationId: Int): StartConversationResult =
+        openOnServer(conversationId, LocalChatStore.lastSeq(conversationId))
+
+    /** Tells the server this socket left the conversation (needed for the seen status). Best effort. */
+    suspend fun exitConversation(conversationId: Int) {
+        WebSocketManager.request(
+            "conversation:openOrExit",
+            JSONObject()
+                .put("conversation_id", conversationId)
+                .put("action", "exit")
+        )
+    }
+
+    // ---------------------------------------------------------------------------------------
+
+    private suspend fun saveLocally(conversationId: Int, peer: UserSummary) {
+        val myUserId = AuthRepository.session.value?.userId ?: return
+        try {
+            LocalChatStore.saveDirectConversation(conversationId, myUserId, peer)
+        } catch (e: Exception) {
+            // not fatal: the chat still works, it just won't be in the list until it is saved again
+            Log.e(TAG, "Couldn't save the conversation locally", e)
+        }
+    }
+
+    private suspend fun openOnServer(conversationId: Int, lastSeq: Int): StartConversationResult {
+        val opened = WebSocketManager.request(
+            "conversation:openOrExit",
+            JSONObject()
+                .put("conversation_id", conversationId)
+                .put("action", "open")
+                .put("last_message_seq_num", lastSeq)
+        )
+        if (!opened.success) {
+            return StartConversationResult.Failure(opened.error ?: "Couldn't open the conversation.")
+        }
+        val openedData = opened.data
+            ?: return StartConversationResult.Failure("The server sent an unexpected response.")
+        if (!openedData.optBoolean("opened", false)) {
+            return StartConversationResult.Failure(
+                openedData.optString("message").takeIf { it.isNotBlank() }
+                    ?: "Couldn't open the conversation."
+            )
+        }
+        val peerOnline = openedData.optJSONObject("presence")?.optBoolean("online", false) ?: false
+        return StartConversationResult.Success(conversationId, peerOnline)
+    }
+}
 ```
 
-**`app/src/main/res/xml/data_extraction_rules.xml`.** Add one line inside **both** `<cloud-backup>` and `<device-transfer>`:
-```xml
-        <exclude domain="sharedpref" path="pingpong_secure.xml" />
-        <exclude domain="database" path="pingpong.db" />    <!-- ADD -->
+---
+
+## 3. EDIT `NewChatScreen.kt` (one line)
+
+File: `app/src/main/java/com/sifat/pingpong/ui/newchat/NewChatScreen.kt`
+
+Inside `fun startConversation(user: UserSummary) { ... }`, find:
+
+```kotlin
+        scope.launch {
+            when (val result = ConversationRepository.startDirectConversation(user.userId)) {
+                is StartConversationResult.Success ->
 ```
+
+Change only the middle line to:
+
+```kotlin
+            when (val result = ConversationRepository.startDirectConversation(user)) {
+```
+
+---
+
+## 4. EDIT `ChatListScreen.kt`
+
+File: `app/src/main/java/com/sifat/pingpong/ui/chatlist/ChatListScreen.kt`
+
+**4.1 Imports.** Find this part of the import list:
+
+```kotlin
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.ui.components.Avatar
+import com.sifat.pingpong.ui.components.MessageTicks
+import com.sifat.pingpong.ui.model.Chat
+import com.sifat.pingpong.ui.model.DummyData
+import com.sifat.pingpong.ui.theme.PingPongOrange
+```
+
+Replace it with:
+
+```kotlin
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign                 // <-- ADD
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.data.local.LocalChatStore             // <-- ADD
+import com.sifat.pingpong.ui.components.Avatar
+import com.sifat.pingpong.ui.components.MessageTicks
+import com.sifat.pingpong.ui.model.Chat
+import com.sifat.pingpong.ui.theme.PingPongOrange
+```
+
+The `DummyData` import is removed.
+
+**4.2 The top of `ChatListScreen`.** Find:
+
+```kotlin
+@Composable
+fun ChatListScreen(
+    onChatClick: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val cs = MaterialTheme.colorScheme
+    val chats = remember(query) {
+        DummyData.chats
+            .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+            .sortedByDescending { it.isPinned }
+    }
+```
+
+Replace it with:
+
+```kotlin
+@Composable
+fun ChatListScreen(
+    onChatClick: (Chat) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val cs = MaterialTheme.colorScheme
+
+    // Chats from the local SQLite database. null = still loading (so "No chats yet" doesn't flash).
+    var allChats by remember { mutableStateOf<List<Chat>?>(null) }
+    LaunchedEffect(Unit) {
+        allChats = LocalChatStore.loadChatList()
+        // reload whenever a conversation is saved/changed in the database
+        LocalChatStore.changes.collect { allChats = LocalChatStore.loadChatList() }
+    }
+    // the database already returns them pinned first, then newest first
+    val chats = remember(query, allChats) {
+        allChats.orEmpty()
+            .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+    }
+```
+
+**4.3 The list.** Find the end of the `TextField(...)` and the start of the `LazyColumn`:
+
+```kotlin
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+
+        LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // room for the FAB
+            items(chats, key = { it.id }) { chat ->
+                ChatRow(chat = chat, onClick = { onChatClick(chat.id) }, modifier = Modifier.animateItem())
+            }
+        }
+```
+
+Replace it with:
+
+```kotlin
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+
+        if (allChats != null && chats.isEmpty()) {
+            Text(
+                if (allChats.isNullOrEmpty()) "No chats yet. Tap the pencil button to start one."
+                else "No chats match your search.",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant
+            )
+        }
+
+        LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // room for the FAB
+            items(chats, key = { it.id }) { chat ->
+                ChatRow(chat = chat, onClick = { onChatClick(chat) }, modifier = Modifier.animateItem())
+            }
+        }
+```
+
+Don't touch `ChatRow`.
+
+---
+
+## 5. EDIT `PingPongApp.kt`
+
+File: `app/src/main/java/com/sifat/pingpong/ui/PingPongApp.kt`
+
+**5.1 Imports.** Add each line next to its neighbour:
+
+```kotlin
+import androidx.activity.compose.BackHandler
+import android.widget.Toast                                            // <-- ADD (above BackHandler; any spot in the import list is fine)
+```
+```kotlin
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember                               // <-- ADD (after mutableStateOf)
+import androidx.compose.runtime.rememberCoroutineScope
+```
+```kotlin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext                       // <-- ADD (after ImageVector)
+import com.sifat.pingpong.data.chat.ConversationRepository
+import com.sifat.pingpong.data.chat.StartConversationResult            // <-- ADD (after ConversationRepository)
+```
+```kotlin
+import com.sifat.pingpong.ui.conversation.ConversationScreen
+import com.sifat.pingpong.ui.model.Chat                                // <-- ADD (after ConversationScreen)
+import com.sifat.pingpong.ui.newchat.NewChatScreen
+```
+
+**5.2 Function to open a chat from the list.** Inside `fun PingPongApp(...)`, find:
+
+```kotlin
+    fun closeRealChat() {
+        val id = realChatId
+        showRealChat = false
+        scope.launch { ConversationRepository.exitConversation(id) } // conversation:openOrExit (exit)
+    }
+    // ===== ADD UNTIL HERE =====
+```
+
+Insert the new block between the closing `}` of `closeRealChat()` and `// ===== ADD UNTIL HERE =====`:
+
+```kotlin
+    fun closeRealChat() {
+        val id = realChatId
+        showRealChat = false
+        scope.launch { ConversationRepository.exitConversation(id) } // conversation:openOrExit (exit)
+    }
+
+    // Tapping a chat in the chat list: open it on the server, then show the real conversation screen
+    val context = LocalContext.current
+    var openingChat by remember { mutableStateOf(false) }
+    fun openExistingChat(chat: Chat) {
+        if (openingChat || showRealChat) return
+        openingChat = true
+        scope.launch {
+            when (val result = ConversationRepository.openConversation(chat.id)) {
+                is StartConversationResult.Success -> {
+                    realChatId = chat.id
+                    realChatName = chat.name
+                    realChatOnline = result.peerOnline
+                    showRealChat = true
+                }
+                is StartConversationResult.Failure ->
+                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+            }
+            openingChat = false
+        }
+    }
+    // ===== ADD UNTIL HERE =====
+```
+
+**5.3 The `HomeScaffold(...)` call.** Inside the `AnimatedContent(... ) { chatId -> if (chatId == null) { ... } }` block, find:
+
+```kotlin
+                HomeScaffold(
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                    onChatClick = { openChatId = it },
+```
+
+Change the last line to:
+
+```kotlin
+                    onChatClick = { chat -> openExistingChat(chat) },
+```
+
+**5.4 The `HomeScaffold` parameter type.** At the bottom of the file, in `private fun HomeScaffold(`, find:
+
+```kotlin
+    selectedTab: Int,
+    onTabSelected: (Int) -> Unit,
+    onChatClick: (Int) -> Unit,
+```
+
+Change the last line to:
+
+```kotlin
+    onChatClick: (Chat) -> Unit,
+```
+
+Leave `openChatId` and its `BackHandler` where they are. Nothing sets `openChatId` any more, so that old dummy-chat path is simply dead code.
 
 ---

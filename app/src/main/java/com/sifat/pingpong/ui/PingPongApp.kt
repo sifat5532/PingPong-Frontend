@@ -1,5 +1,6 @@
 package com.sifat.pingpong.ui
 
+import android.widget.Toast                                            // <-- ADD
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -31,15 +32,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember                               // <-- ADD
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext                       // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationRepository
+import com.sifat.pingpong.data.chat.StartConversationResult            // <-- ADD
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
+import com.sifat.pingpong.ui.model.Chat                                // <-- ADD
 import com.sifat.pingpong.ui.newchat.NewChatScreen
 import com.sifat.pingpong.ui.profile.EditProfileScreen
 import com.sifat.pingpong.ui.profile.ProfileScreen
@@ -78,6 +83,27 @@ fun PingPongApp(
         showRealChat = false
         scope.launch { ConversationRepository.exitConversation(id) } // conversation:openOrExit (exit)
     }
+
+    // Tapping a chat in the chat list: open it on the server, then show the real conversation screen
+    val context = LocalContext.current
+    var openingChat by remember { mutableStateOf(false) }
+    fun openExistingChat(chat: Chat) {
+        if (openingChat || showRealChat) return
+        openingChat = true
+        scope.launch {
+            when (val result = ConversationRepository.openConversation(chat.id)) {
+                is StartConversationResult.Success -> {
+                    realChatId = chat.id
+                    realChatName = chat.name
+                    realChatOnline = result.peerOnline
+                    showRealChat = true
+                }
+                is StartConversationResult.Failure ->
+                    Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+            }
+            openingChat = false
+        }
+    }
     // ===== ADD UNTIL HERE =====
 
     BackHandler(enabled = openChatId != null) { openChatId = null }
@@ -114,7 +140,7 @@ fun PingPongApp(
                 HomeScaffold(
                     selectedTab = selectedTab,
                     onTabSelected = { selectedTab = it },
-                    onChatClick = { openChatId = it },
+                    onChatClick = { chat -> openExistingChat(chat) },
                     darkTheme = darkTheme,
                     onDarkThemeChange = onDarkThemeChange,
                     profileName = profileName,
@@ -186,7 +212,7 @@ fun PingPongApp(
 private fun HomeScaffold(
     selectedTab: Int,
     onTabSelected: (Int) -> Unit,
-    onChatClick: (Int) -> Unit,
+    onChatClick: (Chat) -> Unit,
     darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     profileName: String,

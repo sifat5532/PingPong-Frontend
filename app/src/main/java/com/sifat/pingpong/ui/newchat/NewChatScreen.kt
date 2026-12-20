@@ -77,7 +77,7 @@ fun NewChatScreen(
         startError = null
         startingUserId = user.userId
         scope.launch {
-            when (val result = ConversationRepository.startDirectConversation(user.userId)) {
+            when (val result = ConversationRepository.startDirectConversation(user)) {
                 is StartConversationResult.Success ->
                     onConversationOpened(result.conversationId, user.name, result.peerOnline)
                 is StartConversationResult.Failure -> startError = result.message

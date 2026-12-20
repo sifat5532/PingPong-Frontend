@@ -19,25 +19,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign                 // <-- ADD
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.data.local.LocalChatStore             // <-- ADD
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
 import com.sifat.pingpong.ui.model.Chat
-import com.sifat.pingpong.ui.model.DummyData
 import com.sifat.pingpong.ui.theme.PingPongOrange
 
 @Composable
 fun ChatListScreen(
-    onChatClick: (Int) -> Unit,
+    onChatClick: (Chat) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val cs = MaterialTheme.colorScheme
-    val chats = remember(query) {
-        DummyData.chats
+
+    // Chats from the local SQLite database. null = still loading (so "No chats yet" doesn't flash).
+    var allChats by remember { mutableStateOf<List<Chat>?>(null) }
+    LaunchedEffect(Unit) {
+        allChats = LocalChatStore.loadChatList()
+        // reload whenever a conversation is saved/changed in the database
+        LocalChatStore.changes.collect { allChats = LocalChatStore.loadChatList() }
+    }
+    // the database already returns them pinned first, then newest first
+    val chats = remember(query, allChats) {
+        allChats.orEmpty()
             .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
-            .sortedByDescending { it.isPinned }
     }
 
     Column(modifier.fillMaxSize()) {
@@ -69,9 +78,20 @@ fun ChatListScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
+        if (allChats != null && chats.isEmpty()) {
+            Text(
+                if (allChats.isNullOrEmpty()) "No chats yet. Tap the pencil button to start one."
+                else "No chats match your search.",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant
+            )
+        }
+
         LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // room for the FAB
             items(chats, key = { it.id }) { chat ->
-                ChatRow(chat = chat, onClick = { onChatClick(chat.id) }, modifier = Modifier.animateItem())
+                ChatRow(chat = chat, onClick = { onChatClick(chat) }, modifier = Modifier.animateItem())
             }
         }
     }
