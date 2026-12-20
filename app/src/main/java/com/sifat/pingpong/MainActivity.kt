@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.ws.WebSocketManager
 import com.sifat.pingpong.ui.auth.AuthFlow
 import com.sifat.pingpong.ui.PingPongApp
 import com.sifat.pingpong.ui.theme.PingPongTheme
@@ -32,6 +33,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestRuntimePermissionsIfNeeded()
         AuthRepository.init(applicationContext)
+        WebSocketManager.start()
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -67,6 +69,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        WebSocketManager.onAppForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        WebSocketManager.onAppBackground()
     }
 
     private fun requestRuntimePermissionsIfNeeded() {

@@ -9,7 +9,7 @@
               <option name="connection">
                 <ConnectionSetting>
                   <option name="appId" value="com.sifat.pingpong" />
-                  <option name="mobileSdkAppId" value="1:337749445786:android:9868358dceb6" />
+                  <option name="mobileSdkAppId" value="1:337749445786:android:9868358dceb07d8a77a323" />
                   <option name="projectId" value="pingpong-dc58e" />
                   <option name="projectNumber" value="337749445786" />
                 </ConnectionSetting>
