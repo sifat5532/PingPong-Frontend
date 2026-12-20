@@ -76,6 +76,7 @@ fun PingPongApp(
     var realChatId by rememberSaveable { mutableIntStateOf(0) }
     var realChatName by rememberSaveable { mutableStateOf("") }
     var realChatOnline by rememberSaveable { mutableStateOf(false) }
+    var realChatPic by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun closeRealChat() {
@@ -96,6 +97,7 @@ fun PingPongApp(
                     realChatId = chat.id
                     realChatName = chat.name
                     realChatOnline = result.peerOnline
+                    realChatPic = chat.profilePic
                     showRealChat = true
                 }
                 is StartConversationResult.Failure ->
@@ -181,10 +183,11 @@ fun PingPongApp(
         ) {
             NewChatScreen(
                 onBack = { showNewChat = false },
-                onConversationOpened = { conversationId, peerName, peerOnline ->
+                onConversationOpened = { conversationId, peerName, peerOnline, peerPic ->
                     realChatId = conversationId
                     realChatName = peerName
                     realChatOnline = peerOnline
+                    realChatPic = peerPic
                     showRealChat = true
                     showNewChat = false
                 }
@@ -201,7 +204,8 @@ fun PingPongApp(
                 chatId = realChatId,
                 onBack = { closeRealChat() },
                 peerName = realChatName,
-                peerOnline = realChatOnline
+                peerOnline = realChatOnline,
+                peerPic = realChatPic
             )
         }
         // ===== ADD UNTIL HERE =====

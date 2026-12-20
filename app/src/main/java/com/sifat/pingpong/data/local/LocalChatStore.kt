@@ -123,7 +123,8 @@ object LocalChatStore {
                            v.last_activity_at,       -- 7
                            v.unread_count,           -- 8
                            v.muted_until,            -- 9
-                           v.is_pinned               -- 10
+                           v.is_pinned,              -- 10
+                           u.profile_pic             -- 11 (dp file name)
                       FROM v_chat_list v
                       LEFT JOIN users u ON u.user_id = v.peer_user_id
                      WHERE v.is_archived = 0 AND v.left_at IS NULL
@@ -150,6 +151,7 @@ object LocalChatStore {
                                 unreadCount = c.getInt(8),
                                 isMuted = !c.isNull(9) && c.getLong(9) > now,
                                 isPinned = c.getInt(10) == 1,
+                                profilePic = c.getString(11),
                                 // TODO: lastMessageStatus (ticks) comes from the v_message_status view
                             )
                         )

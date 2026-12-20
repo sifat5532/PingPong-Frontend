@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign                 // <-- ADD
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.data.chat.ConversationSession             // <-- ADD
 import com.sifat.pingpong.data.local.LocalChatStore             // <-- ADD
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
@@ -47,6 +48,11 @@ fun ChatListScreen(
     val chats = remember(query, allChats) {
         allChats.orEmpty()
             .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+    }
+    // "typing…" from other people (trigger typing:startOrEnd); ChatRow already knows how to draw it
+    val typingMap by ConversationSession.typing.collectAsState()
+    val shownChats = remember(chats, typingMap) {
+        chats.map { it.copy(isTyping = !typingMap[it.id].isNullOrEmpty()) }
     }
 
     Column(modifier.fillMaxSize()) {
@@ -90,7 +96,7 @@ fun ChatListScreen(
         }
 
         LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // room for the FAB
-            items(chats, key = { it.id }) { chat ->
+            items(shownChats, key = { it.id }) { chat ->
                 ChatRow(chat = chat, onClick = { onChatClick(chat) }, modifier = Modifier.animateItem())
             }
         }
@@ -107,7 +113,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit, modifier: Modifier = Modifi
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(name = chat.name, isOnline = chat.isOnline)
+        Avatar(name = chat.name, isOnline = chat.isOnline, imageFile = chat.profilePic)
         Spacer(Modifier.width(12.dp))
 
         Column(Modifier.weight(1f)) {

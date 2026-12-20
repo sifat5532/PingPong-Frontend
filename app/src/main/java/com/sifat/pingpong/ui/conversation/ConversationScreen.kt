@@ -1,5 +1,6 @@
 package com.sifat.pingpong.ui.conversation
 
+import android.text.format.DateUtils
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
 import com.sifat.pingpong.ui.model.Chat
@@ -48,8 +50,10 @@ fun ConversationScreen(
     onBack: () -> Unit,
     peerName: String? = null,
     peerOnline: Boolean = false,
+    peerPic: String? = null,   // <-- add back; the type must match what PingPongApp.kt passes
     modifier: Modifier = Modifier,
 ) {
+    val isReal = peerName != null // false = the old dummy-data path
     val chat = remember(chatId, peerName) {
         if (peerName != null) {
             Chat(id = chatId, name = peerName, lastMessage = "", time = "", isOnline = peerOnline)
@@ -63,13 +67,39 @@ fun ConversationScreen(
     var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    // TODO(websocket): raise 'conversation:openOrExit' (action = "open") when this screen enters
-    // and (action = "exit") when it leaves / the app goes to background.
-    // Needed for the seen status.
+    // ---- live status: online / last seen (open response + presence:update) and typing ----
+    val presence by ConversationSession.presence.collectAsState()
+    val typingMap by ConversationSession.typing.collectAsState()
+    val peerTyping = isReal && !typingMap[chatId].isNullOrEmpty()
+    val liveChat = if (isReal) {
+        chat.copy(isOnline = presence?.online ?: peerOnline, isTyping = peerTyping)
+    } else chat
+    val status = when {
+        liveChat.isTyping -> "typing…"
+        liveChat.isOnline -> "online"
+        isReal -> lastSeenLabel(presence?.lastSeenAtMillis)
+        else -> "last seen recently"
+    }
+
+    // ---- safety net for conversation:openOrExit ----
+    // Normal open/exit already happen in PingPongApp. This covers the cases where the screen
+    // appears/disappears without them: rotation and the app being restored after the process died.
+    DisposableEffect(chatId, isReal) {
+        if (isReal) ConversationSession.attach(chatId)
+        onDispose { if (isReal) ConversationSession.detach(chatId) }
+    }
+
+    // ---- our typing: only when the message field goes empty <-> not empty ----
+    // The session sends "start" once the conversation is open, "end" before every exit
+    // (back, Home, recents), and "start" again after re-opening. The text stays in the field.
+    val hasText = draft.isNotBlank()
+    LaunchedEffect(chatId, isReal, hasText) {
+        if (isReal) ConversationSession.setComposing(chatId, hasText)
+    }
 
     // list = [date chip] + messages + [typing bubble]
-    val lastIndex = messages.size + if (chat.isTyping) 1 else 0
-    LaunchedEffect(messages.size) { listState.animateScrollToItem(lastIndex) }
+    val lastIndex = messages.size + if (liveChat.isTyping) 1 else 0
+    LaunchedEffect(messages.size, liveChat.isTyping) { listState.animateScrollToItem(lastIndex) }
 
     val sendMessage = {
         val text = draft.trim()
@@ -82,12 +112,12 @@ fun ConversationScreen(
                     isMine = true
                 )
             )
-            draft = ""
+            draft = "" // hasText turns false -> typing end
         }
     }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ConversationTopBar(chat = chat, onBack = onBack)
+        ConversationTopBar(chat = liveChat, status = status, peerPic = peerPic, onBack = onBack)
 
         LazyColumn(
             state = listState,
@@ -99,7 +129,7 @@ fun ConversationScreen(
             items(messages, key = { it.id }) { message ->
                 MessageBubble(message, Modifier.animateItem())
             }
-            if (chat.isTyping) {
+            if (liveChat.isTyping) {
                 item(key = "typing") { TypingBubble(Modifier.animateItem()) }
             }
         }
@@ -113,16 +143,28 @@ fun ConversationScreen(
     }
 }
 
+/** "last seen today at 9:14 AM" / "yesterday at ..." / "Dec 18 at ..."; null = hidden or unknown. */
+private fun lastSeenLabel(millis: Long?): String {
+    if (millis == null) return "last seen recently"
+    val locale = Locale.getDefault()
+    val time = SimpleDateFormat("h:mm a", locale).format(Date(millis))
+    return when {
+        DateUtils.isToday(millis) -> "last seen today at $time"
+        DateUtils.isToday(millis + DateUtils.DAY_IN_MILLIS) -> "last seen yesterday at $time"
+        else -> "last seen ${SimpleDateFormat("MMM d", locale).format(Date(millis))} at $time"
+    }
+}
+
 @Composable
-private fun ConversationTopBar(chat: Chat, onBack: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
+private fun ConversationTopBar(chat: Chat, status: String, peerPic: String?, onBack: () -> Unit) {    val cs = MaterialTheme.colorScheme
+    val highlight = chat.isTyping || chat.isOnline
     Surface(color = cs.surface, shadowElevation = 3.dp) {
         Row(
             Modifier.statusBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            Avatar(name = chat.name, size = 42.dp, isOnline = chat.isOnline)
+            Avatar(name = chat.name, imageFile = peerPic, size = 42.dp, isOnline = chat.isOnline)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -132,16 +174,13 @@ private fun ConversationTopBar(chat: Chat, onBack: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val status = when {
-                    chat.isTyping -> "typing…"
-                    chat.isOnline -> "online"
-                    else -> "last seen recently"
-                }
-                Crossfade(targetState = status, label = "presence") { s ->
+                Crossfade(targetState = status to highlight, label = "presence") { (text, active) ->
                     Text(
-                        s,
+                        text,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (s == "last seen recently") cs.onSurfaceVariant else cs.primary
+                        color = if (active) cs.primary else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

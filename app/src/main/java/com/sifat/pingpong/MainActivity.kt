@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
@@ -57,6 +58,7 @@ class MainActivity : ComponentActivity() {
         }
         // ===== ADD UNTIL HERE =====
 
+        ConversationSession.start()   // must come BEFORE WebSocketManager.start()
         WebSocketManager.start()
 
         setContent {
@@ -121,11 +123,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         WebSocketManager.onAppForeground()
+        ConversationSession.onAppForeground()   // re-opens the conversation that is still showing
     }
 
     override fun onStop() {
         super.onStop()
         WebSocketManager.onAppBackground()
+        ConversationSession.onAppBackground()   // typing end + exit right away (Home / recents / screen off)
     }
 
     private fun requestRuntimePermissionsIfNeeded() {

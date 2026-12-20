@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NewChatScreen(
     onBack: () -> Unit,
-    onConversationOpened: (conversationId: Int, peerName: String, peerOnline: Boolean) -> Unit,
+    onConversationOpened: (conversationId: Int, peerName: String, peerOnline: Boolean, peerPic: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -79,7 +79,7 @@ fun NewChatScreen(
         scope.launch {
             when (val result = ConversationRepository.startDirectConversation(user)) {
                 is StartConversationResult.Success ->
-                    onConversationOpened(result.conversationId, user.name, result.peerOnline)
+                    onConversationOpened(result.conversationId, user.name, result.peerOnline, user.profilePicUrl)
                 is StartConversationResult.Failure -> startError = result.message
             }
             startingUserId = null
@@ -171,7 +171,7 @@ private fun UserRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(name = user.name)
+        Avatar(name = user.name, imageFile = user.profilePicUrl)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
