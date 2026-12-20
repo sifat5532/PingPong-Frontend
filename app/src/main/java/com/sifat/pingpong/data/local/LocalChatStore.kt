@@ -413,6 +413,28 @@ object LocalChatStore {
         }
     }
 
+    /** Name + dp of the given users from the local users table (users that are unknown are missing from the map). */
+    suspend fun loadAvatarInfo(userIds: Collection<Int>): Map<Int, AvatarInfo> = withContext(Dispatchers.IO) {
+        if (userIds.isEmpty()) return@withContext emptyMap()
+        try {
+            synchronized(LocalDatabase) {
+                val map = mutableMapOf<Int, AvatarInfo>()
+                LocalDatabase.database().rawQuery(
+                    "SELECT user_id, name, profile_pic FROM users WHERE user_id IN (${placeholders(userIds.size)})",
+                    userIds.map { it.toString() }.toTypedArray()
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        map[c.getInt(0)] = AvatarInfo(name = c.getString(1) ?: "?", pic = c.getString(2))
+                    }
+                }
+                map
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't load the avatars", e)
+            emptyMap()
+        }
+    }
+
     suspend fun setMemberRole(conversationId: Int, userId: Int, role: String) =
         runSql(
             "UPDATE conversation_members SET role = ? WHERE conversation_id = ? AND user_id = ?",
@@ -756,3 +778,6 @@ private fun readPending(db: SQLiteDatabase): MutableSet<Int> =
         return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(millis))
     }
 }
+
+/** Name + dp file name of a user (used for the small avatars in the typing bubble). */
+data class AvatarInfo(val name: String, val pic: String?)

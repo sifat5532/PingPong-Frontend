@@ -10,6 +10,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +39,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.chat.ConversationSession
+import com.sifat.pingpong.data.local.AvatarInfo
+import com.sifat.pingpong.data.local.LocalChatStore
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
 import com.sifat.pingpong.ui.model.Chat
@@ -78,6 +81,16 @@ fun ConversationScreen(
     val presence by ConversationSession.presence.collectAsState()
     val typingMap by ConversationSession.typing.collectAsState()
     val peerTyping = isReal && !typingMap[chatId].isNullOrEmpty()
+    // who is typing right now (1 person in a direct chat, maybe several in a group) + their dp/name
+    val typerIds: Set<Int> = if (isReal) typingMap[chatId].orEmpty() else emptySet()
+    var typerProfiles by remember { mutableStateOf<Map<Int, AvatarInfo>>(emptyMap()) }
+    LaunchedEffect(typerIds) {
+        val missing = typerIds.filter { it !in typerProfiles }
+        if (missing.isNotEmpty()) typerProfiles = typerProfiles + LocalChatStore.loadAvatarInfo(missing)
+    }
+    val typers: List<AvatarInfo> = typerIds.map { id ->
+        typerProfiles[id] ?: if (!isGroup) AvatarInfo(chat.name, peerPic) else AvatarInfo("?", null)
+    }
     val liveChat = if (isReal) {
         chat.copy(isOnline = !isGroup && (presence?.online ?: peerOnline), isTyping = peerTyping)
     } else chat
@@ -143,7 +156,7 @@ fun ConversationScreen(
                 MessageBubble(message, Modifier.animateItem())
             }
             if (liveChat.isTyping) {
-                item(key = "typing") { TypingBubble(Modifier.animateItem()) }
+                item(key = "typing") { TypingBubble(typers = typers, modifier = Modifier.animateItem()) }
             }
         }
 
@@ -273,33 +286,54 @@ private fun MessageBubble(message: Message, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun TypingBubble(modifier: Modifier = Modifier) {
+private fun TypingBubble(typers: List<AvatarInfo>, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     val transition = rememberInfiniteTransition(label = "typing")
+    val shown = typers.take(3) // at most 3 small dps, they overlap each other
+    val avatarSize = 28.dp
+    val step = 18.dp           // distance between the left edges of two overlapping dps
+
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-        Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(22.dp)) {
-            Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                repeat(3) { index ->
-                    val dotAlpha by transition.animateFloat(
-                        initialValue = 0.3f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(500),
-                            repeatMode = RepeatMode.Reverse,
-                            initialStartOffset = StartOffset(index * 150)
-                        ),
-                        label = "dot$index"
-                    )
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .graphicsLayer { alpha = dotAlpha }
-                            .clip(CircleShape)
-                            .background(cs.onSurfaceVariant)
-                    )
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (shown.isNotEmpty()) {
+                Box(Modifier.width(avatarSize + step * (shown.size - 1))) {
+                    shown.forEachIndexed { index, user ->
+                        Avatar(
+                            name = user.name,
+                            imageFile = user.pic,
+                            size = avatarSize,
+                            modifier = Modifier
+                                .offset(x = step * index)
+                                .border(2.dp, cs.background, CircleShape)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(22.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    repeat(3) { index ->
+                        val dotAlpha by transition.animateFloat(
+                            initialValue = 0.3f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(500),
+                                repeatMode = RepeatMode.Reverse,
+                                initialStartOffset = StartOffset(index * 150)
+                            ),
+                            label = "dot$index"
+                        )
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .graphicsLayer { alpha = dotAlpha }
+                                .clip(CircleShape)
+                                .background(cs.onSurfaceVariant)
+                        )
+                    }
                 }
             }
         }
