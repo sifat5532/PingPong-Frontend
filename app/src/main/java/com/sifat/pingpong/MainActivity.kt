@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.chat.ConversationSession
+import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
                     LocalDatabase.ensureForUser(s.userId, s.deviceId)
+                    ConversationSync.syncIfNeeded()          // <-- ADD
                 } catch (e: Exception) {
                     Log.e("PingPongDb", "Couldn't prepare the local database", e)
                 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.sifat.pingpong.data.local.LocalDatabase
+import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.firebase.FcmTokenHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -281,6 +282,15 @@ object AuthRepository {
         } catch (e: Exception) {
             // Not fatal (the server login worked). It is retried when the database is needed next.
             Log.e(TAG, "Couldn't prepare the local database", e)
+        }
+        // ===== ADD UNTIL HERE =====
+
+        // ===== ADD FROM HERE =====
+        // Download all conversations + members + user profiles into SQLite BEFORE the session flips,
+        // so they are already there when the websocket connects and messages start arriving.
+        // Not fatal: if it fails, ConversationSync.syncIfNeeded() retries at the next app start.
+        if (!ConversationSync.syncAfterLogin(session)) {
+            Log.w(TAG, "Conversations were not synced at login")
         }
         // ===== ADD UNTIL HERE =====
 

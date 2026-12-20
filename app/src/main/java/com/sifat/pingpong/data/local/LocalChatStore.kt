@@ -5,6 +5,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.text.format.DateUtils
 import android.util.Log
 import com.sifat.pingpong.data.chat.GroupMember
+import com.sifat.pingpong.data.chat.SyncConversation      // <-- ADD
+import com.sifat.pingpong.data.chat.SyncUser              // <-- ADD
 import com.sifat.pingpong.data.user.UserSummary
 import com.sifat.pingpong.ui.model.Chat
 import kotlinx.coroutines.Dispatchers
@@ -195,6 +197,125 @@ object LocalChatStore {
             put("joined_at", now)
         }
         db.insertWithOnConflict("conversation_members", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    // ===== ADD UNTIL HERE =====
+
+    // ===== ADD FROM HERE =====
+    /**
+     * Stores the result of GET /conversations: users, conversations and members.
+     * Safe to run again over existing data: nothing is duplicated, and local-only fields
+     * (last_seq, pin, archive, draft, is_blocked, ...) are kept. Receipt watermarks only move forward.
+     * The last statement remembers that this device id is synced (see [syncedDeviceId]).
+     */
+    suspend fun saveConversationSync(
+        myUserId: Int,
+        deviceId: Int,
+        users: List<SyncUser>,
+        conversations: List<SyncConversation>,
+    ) {
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val now = System.currentTimeMillis()
+                db.beginTransaction()
+                try {
+                    // 1) every user that appears in a member list (me included)
+                    for (u in users) {
+                        val values = ContentValues().apply {
+                            put("user_id", u.userId)
+                            put("username", u.username)
+                            put("name", u.name)
+                            put("bio", u.bio)
+                            put("profile_pic", u.profilePic)
+                            put("updated_at", now)
+                        }
+                        val inserted = db.insertWithOnConflict("users", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                        if (inserted == -1L) {
+                            values.remove("user_id")
+                            db.update("users", values, "user_id = ?", arrayOf(u.userId.toString()))
+                        }
+                    }
+
+                    for (c in conversations) {
+                        // direct chat: the peer is the member who is not me
+                        val peerId: Int? =
+                            if (c.type == "direct") c.members.firstOrNull { it.userId != myUserId }?.userId else null
+
+                        // 2) the conversation (insert if new, otherwise refresh the server-owned fields)
+                        val conversationValues = ContentValues().apply {
+                            put("conversation_id", c.conversationId)
+                            put("type", c.type)
+                            put("peer_user_id", peerId)
+                            put("name", c.name)
+                            put("picture_url", c.pictureUrl)
+                            put("created_by", c.createdBy)
+                            put("created_at", c.createdAt ?: now)
+                        }
+                        db.insertWithOnConflict(
+                            "conversations", null, conversationValues, SQLiteDatabase.CONFLICT_IGNORE
+                        )
+                        db.execSQL(
+                            "UPDATE conversations SET type = ?, peer_user_id = ?, name = ?, picture_url = ?, " +
+                                    "created_by = ?, muted_until = ?, left_at = NULL, " +
+                                    "last_read_seq = MAX(last_read_seq, ?), " +
+                                    "last_seen_sent_seq = MAX(last_seen_sent_seq, ?) " +
+                                    "WHERE conversation_id = ?",
+                            arrayOf<Any?>(
+                                c.type, peerId, c.name, c.pictureUrl, c.createdBy, c.mutedUntil,
+                                c.myLastSeenSeq, c.myLastSeenSeq, c.conversationId
+                            )
+                        )
+
+                        // 3) every member row with its receipt watermarks
+                        for (m in c.members) {
+                            val memberValues = ContentValues().apply {
+                                put("conversation_id", c.conversationId)
+                                put("user_id", m.userId)
+                                put("role", m.role)
+                                put("joined_at", m.joinedAt)
+                            }
+                            db.insertWithOnConflict(
+                                "conversation_members", null, memberValues, SQLiteDatabase.CONFLICT_IGNORE
+                            )
+                            db.execSQL(
+                                "UPDATE conversation_members SET role = ?, joined_at = ?, left_at = ?, " +
+                                        "last_delivered_seq = MAX(last_delivered_seq, ?), " +
+                                        "last_seen_seq = MAX(last_seen_seq, ?) " +
+                                        "WHERE conversation_id = ? AND user_id = ?",
+                                arrayOf<Any?>(
+                                    m.role, m.joinedAt, m.leftAt, m.lastDeliveredSeq, m.lastSeenSeq,
+                                    c.conversationId, m.userId
+                                )
+                            )
+                        }
+                    }
+
+                    // 4) this device id is synced
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO kv (key, value) VALUES ('conversations_synced_device', ?)",
+                        arrayOf<Any>(deviceId.toString())
+                    )
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            _changes.tryEmit(Unit)
+        }
+    }
+
+    /** The device id the last successful conversation sync was done for (null = never). */
+    suspend fun syncedDeviceId(): Int? = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().rawQuery(
+                    "SELECT value FROM kv WHERE key = 'conversations_synced_device'", null
+                ).use { c -> if (c.moveToFirst()) c.getString(0)?.toIntOrNull() else null }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't read the sync flag", e)
+            null
+        }
     }
     // ===== ADD UNTIL HERE =====
 
