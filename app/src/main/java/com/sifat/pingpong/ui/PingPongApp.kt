@@ -29,6 +29,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,12 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext                       // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationRepository
+import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.chat.StartConversationResult            // <-- ADD
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
 import com.sifat.pingpong.ui.model.Chat                                // <-- ADD
 import com.sifat.pingpong.ui.newchat.NewChatScreen
+import com.sifat.pingpong.ui.group.AddMembersScreen
+import com.sifat.pingpong.ui.group.GroupInfoScreen
+import com.sifat.pingpong.ui.group.NewGroupScreen
 import com.sifat.pingpong.ui.profile.EditProfileScreen
 import com.sifat.pingpong.ui.profile.ProfileScreen
 import kotlinx.coroutines.launch
@@ -77,6 +82,10 @@ fun PingPongApp(
     var realChatName by rememberSaveable { mutableStateOf("") }
     var realChatOnline by rememberSaveable { mutableStateOf(false) }
     var realChatPic by rememberSaveable { mutableStateOf<String?>(null) }
+    var realChatIsGroup by rememberSaveable { mutableStateOf(false) }
+    var showNewGroup by rememberSaveable { mutableStateOf(false) }
+    var showAddMembers by rememberSaveable { mutableStateOf(false) }
+    var showGroupInfo by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun closeRealChat() {
@@ -98,12 +107,31 @@ fun PingPongApp(
                     realChatName = chat.name
                     realChatOnline = result.peerOnline
                     realChatPic = chat.profilePic
+                    realChatIsGroup = chat.isGroup
                     showRealChat = true
                 }
                 is StartConversationResult.Failure ->
                     Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
             }
             openingChat = false
+        }
+    }
+
+    // Kicked from the group / group deleted by an admin / left on another device:
+    // close the screens of that group if it is the one on screen.
+    LaunchedEffect(Unit) {
+        GroupEvents.removed.collect { removal ->
+            if (showRealChat && realChatId == removal.conversationId) {
+                showAddMembers = false
+                showGroupInfo = false
+                showRealChat = false
+                val text = when (removal.reason) {
+                    "kicked" -> "You were removed from this group"
+                    "deleted" -> "This group was deleted"
+                    else -> null
+                }
+                if (text != null) Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+            }
         }
     }
     // ===== ADD UNTIL HERE =====
@@ -113,6 +141,9 @@ fun PingPongApp(
     // ===== ADD FROM HERE (must stay BELOW the two lines above: the last handler wins) =====
     BackHandler(enabled = showNewChat) { showNewChat = false }
     BackHandler(enabled = showRealChat) { closeRealChat() }
+    BackHandler(enabled = showNewGroup) { showNewGroup = false }
+    BackHandler(enabled = showGroupInfo) { showGroupInfo = false }
+    BackHandler(enabled = showAddMembers) { showAddMembers = false }
     // ===== ADD UNTIL HERE =====
 
     // FIX: this themed background sits behind the slide/fade transitions.
@@ -183,12 +214,35 @@ fun PingPongApp(
         ) {
             NewChatScreen(
                 onBack = { showNewChat = false },
+                onNewGroup = { showNewGroup = true },
                 onConversationOpened = { conversationId, peerName, peerOnline, peerPic ->
                     realChatId = conversationId
                     realChatName = peerName
                     realChatOnline = peerOnline
                     realChatPic = peerPic
+                    realChatIsGroup = false
                     showRealChat = true
+                    showNewChat = false
+                }
+                )
+        }
+
+        // New group: pick members by username, name the group, create it
+        AnimatedVisibility(
+            visible = showNewGroup,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            NewGroupScreen(
+                onBack = { showNewGroup = false },
+                onGroupCreated = { conversationId, groupName ->
+                    realChatId = conversationId
+                    realChatName = groupName
+                    realChatOnline = false
+                    realChatPic = null
+                    realChatIsGroup = true
+                    showRealChat = true
+                    showNewGroup = false
                     showNewChat = false
                 }
             )
@@ -205,7 +259,50 @@ fun PingPongApp(
                 onBack = { closeRealChat() },
                 peerName = realChatName,
                 peerOnline = realChatOnline,
-                peerPic = realChatPic
+                peerPic = realChatPic,
+                isGroup = realChatIsGroup,
+                onAddMembers = { showAddMembers = true },
+                onGroupInfo = { showGroupInfo = true }
+            )
+        }
+
+        // Group info: members, make admin, remove, leave, delete (drawn above the conversation)
+        AnimatedVisibility(
+            visible = showGroupInfo,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            GroupInfoScreen(
+                conversationId = realChatId,
+                groupName = realChatName,
+                onBack = { showGroupInfo = false },
+                onAddMembers = { showAddMembers = true },
+                onGroupGone = {
+                    showGroupInfo = false
+                    showAddMembers = false
+                    showRealChat = false
+                }
+            )
+        }
+
+        // Add members to the group that is open (drawn above the conversation)
+        AnimatedVisibility(
+            visible = showAddMembers,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            AddMembersScreen(
+                conversationId = realChatId,
+                groupName = realChatName,
+                onBack = { showAddMembers = false },
+                onAdded = { count ->
+                    showAddMembers = false
+                    Toast.makeText(
+                        context,
+                        if (count > 0) "$count member(s) added" else "They are already in the group",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             )
         }
         // ===== ADD UNTIL HERE =====

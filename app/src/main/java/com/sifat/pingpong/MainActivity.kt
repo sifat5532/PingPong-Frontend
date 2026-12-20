@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.chat.ConversationSession
+import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
         // ===== ADD UNTIL HERE =====
 
         ConversationSession.start()   // must come BEFORE WebSocketManager.start()
+        GroupEvents.start()           // also BEFORE WebSocketManager.start()
         WebSocketManager.start()
 
         setContent {

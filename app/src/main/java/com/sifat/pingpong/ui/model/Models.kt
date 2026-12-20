@@ -13,7 +13,8 @@ data class Chat(
     val isPinned: Boolean = false,
     val isTyping: Boolean = false,
     val lastMessageStatus: MessageStatus? = null, // null = last message came from the other person
-    val profilePic: String? = null // dp file name served from /dps, null = show the text avatar
+    val profilePic: String? = null, // dp file name served from /dps, null = show the text avatar
+    val isGroup: Boolean = false
 )
 
 data class Message(

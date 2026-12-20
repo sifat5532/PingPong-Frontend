@@ -1,6 +1,10 @@
 package com.sifat.pingpong.ui.newchat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +37,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NewChatScreen(
     onBack: () -> Unit,
+    onNewGroup: () -> Unit,
     onConversationOpened: (conversationId: Int, peerName: String, peerOnline: Boolean, peerPic: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -106,6 +111,29 @@ fun NewChatScreen(
                 )
             }
         }
+
+        // ===== ADD FROM HERE =====
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onNewGroup)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(cs.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.GroupAdd, contentDescription = null, tint = cs.onPrimaryContainer)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "New group",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        // ===== ADD UNTIL HERE =====
 
         TextField(
             value = query,

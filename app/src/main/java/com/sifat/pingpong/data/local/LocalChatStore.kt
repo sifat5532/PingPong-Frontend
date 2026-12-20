@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.text.format.DateUtils
 import android.util.Log
+import com.sifat.pingpong.data.chat.GroupMember
 import com.sifat.pingpong.data.user.UserSummary
 import com.sifat.pingpong.ui.model.Chat
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +91,260 @@ object LocalChatStore {
         }
     }
 
+    // ===== ADD FROM HERE =====
+    /** Saves a group I just created: the members, the conversation (type 'group') and the member rows (me = admin). */
+    suspend fun saveGroupConversation(
+        conversationId: Int,
+        myUserId: Int,
+        name: String,
+        members: List<UserSummary>,
+    ) {
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val now = System.currentTimeMillis()
+                db.beginTransaction()
+                try {
+                    members.forEach { upsertUser(db, it, now) }
+                    val conversationValues = ContentValues().apply {
+                        put("conversation_id", conversationId)
+                        put("type", "group")
+                        put("name", name)
+                        put("created_by", myUserId)
+                        put("created_at", now)
+                    }
+                    db.insertWithOnConflict(
+                        "conversations", null, conversationValues, SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                    insertMember(db, conversationId, myUserId, "admin", now)
+                    members.forEach { insertMember(db, conversationId, it.userId, "member", now) }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            _changes.tryEmit(Unit)
+        }
+    }
+
+    /** Saves the people the server really added to an existing group. */
+    suspend fun addGroupMembers(conversationId: Int, members: List<UserSummary>) {
+        if (members.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val now = System.currentTimeMillis()
+                db.beginTransaction()
+                try {
+                    for (member in members) {
+                        upsertUser(db, member, now)
+                        insertMember(db, conversationId, member.userId, "member", now)
+                        // someone who left earlier and was added again
+                        db.execSQL(
+                            "UPDATE conversation_members SET left_at = NULL " +
+                                    "WHERE conversation_id = ? AND user_id = ?",
+                            arrayOf<Any>(conversationId, member.userId)
+                        )
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            _changes.tryEmit(Unit)
+        }
+    }
+
+    /** User ids that are active members of this conversation (used to grey them out in "Add members"). */
+    suspend fun activeMemberIds(conversationId: Int): Set<Int> = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().rawQuery(
+                    "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND left_at IS NULL",
+                    arrayOf(conversationId.toString())
+                ).use { c -> buildSet { while (c.moveToNext()) add(c.getInt(0)) } }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't read the members", e)
+            emptySet()
+        }
+    }
+
+    // must be called inside synchronized(LocalDatabase) and inside a transaction
+    private fun upsertUser(db: SQLiteDatabase, user: UserSummary, now: Long) {
+        val values = ContentValues().apply {
+            put("user_id", user.userId)
+            put("username", user.username)
+            put("name", user.name)
+            put("bio", user.bio)
+            put("profile_pic", user.profilePicUrl)
+            put("updated_at", now)
+        }
+        val inserted = db.insertWithOnConflict("users", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        if (inserted == -1L) {
+            values.remove("user_id")
+            db.update("users", values, "user_id = ?", arrayOf(user.userId.toString()))
+        }
+    }
+
+    private fun insertMember(db: SQLiteDatabase, conversationId: Int, userId: Int, role: String, now: Long) {
+        val values = ContentValues().apply {
+            put("conversation_id", conversationId)
+            put("user_id", userId)
+            put("role", role)
+            put("joined_at", now)
+        }
+        db.insertWithOnConflict("conversation_members", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    // ===== ADD UNTIL HERE =====
+
+    // ===== ADD FROM HERE =====
+    /**
+     * Makes the local copy of a group equal to what the server says (name + members + roles).
+     * People who are not in [members] any more are marked as left. Also clears conversations.left_at,
+     * so a group I was added to again shows up in the chat list again.
+     */
+    suspend fun saveGroupSnapshot(
+        conversationId: Int,
+        name: String,
+        createdBy: Int?,
+        members: List<GroupMember>,
+    ) {
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val now = System.currentTimeMillis()
+                db.beginTransaction()
+                try {
+                    for (m in members) upsertMemberProfile(db, m, now)
+
+                    val conversationValues = ContentValues().apply {
+                        put("conversation_id", conversationId)
+                        put("type", "group")
+                        put("name", name)
+                        if (createdBy != null) put("created_by", createdBy)
+                        put("created_at", now)
+                    }
+                    db.insertWithOnConflict(
+                        "conversations", null, conversationValues, SQLiteDatabase.CONFLICT_IGNORE
+                    )
+                    db.execSQL(
+                        "UPDATE conversations SET name = ?, left_at = NULL WHERE conversation_id = ?",
+                        arrayOf<Any>(name, conversationId)
+                    )
+
+                    // everybody is "left" first, then the people the server listed are brought back
+                    db.execSQL(
+                        "UPDATE conversation_members SET left_at = ? " +
+                                "WHERE conversation_id = ? AND left_at IS NULL",
+                        arrayOf<Any>(now, conversationId)
+                    )
+                    for (m in members) {
+                        insertMember(db, conversationId, m.userId, m.role, now)
+                        db.execSQL(
+                            "UPDATE conversation_members SET role = ?, left_at = NULL " +
+                                    "WHERE conversation_id = ? AND user_id = ?",
+                            arrayOf<Any>(m.role, conversationId, m.userId)
+                        )
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            _changes.tryEmit(Unit)
+        }
+    }
+
+    /** Active members of a group, admins first. */
+    suspend fun loadGroupMembers(conversationId: Int): List<GroupMember> = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                val list = mutableListOf<GroupMember>()
+                LocalDatabase.database().rawQuery(
+                    """
+                    SELECT cm.user_id, u.username, u.name, u.profile_pic, cm.role
+                      FROM conversation_members cm
+                      LEFT JOIN users u ON u.user_id = cm.user_id
+                     WHERE cm.conversation_id = ? AND cm.left_at IS NULL
+                     ORDER BY (cm.role = 'admin') DESC, cm.joined_at, cm.user_id
+                    """.trimIndent(),
+                    arrayOf(conversationId.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        list.add(
+                            GroupMember(
+                                userId = c.getInt(0),
+                                username = c.getString(1) ?: "",
+                                name = c.getString(2) ?: "",
+                                profilePic = c.getString(3),
+                                role = c.getString(4) ?: "member",
+                            )
+                        )
+                    }
+                }
+                list
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't load the group members", e)
+            emptyList()
+        }
+    }
+
+    suspend fun setMemberRole(conversationId: Int, userId: Int, role: String) =
+        runSql(
+            "UPDATE conversation_members SET role = ? WHERE conversation_id = ? AND user_id = ?",
+            role, conversationId, userId
+        )
+
+    suspend fun markMemberLeft(conversationId: Int, userId: Int) =
+        runSql(
+            "UPDATE conversation_members SET left_at = ?, role = 'member' " +
+                    "WHERE conversation_id = ? AND user_id = ?",
+            System.currentTimeMillis(), conversationId, userId
+        )
+
+    /** I left / was removed: the chat disappears from the list (messages stay in the database). */
+    suspend fun markConversationLeft(conversationId: Int) =
+        runSql(
+            "UPDATE conversations SET left_at = ? WHERE conversation_id = ?",
+            System.currentTimeMillis(), conversationId
+        )
+
+    /** The group was deleted for everyone: members, messages, reactions... go with it (ON DELETE CASCADE). */
+    suspend fun deleteConversation(conversationId: Int) =
+        runSql("DELETE FROM conversations WHERE conversation_id = ?", conversationId)
+
+    private suspend fun runSql(sql: String, vararg args: Any) {
+        withContext(Dispatchers.IO) {
+            try {
+                synchronized(LocalDatabase) {
+                    LocalDatabase.database().execSQL(sql, arrayOf<Any>(*args))
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "SQL failed: $sql", e)
+            }
+            _changes.tryEmit(Unit)
+        }
+    }
+
+    // like upsertUser, but never overwrites the bio (a group member list doesn't contain it)
+    private fun upsertMemberProfile(db: SQLiteDatabase, m: GroupMember, now: Long) {
+        val values = ContentValues().apply {
+            put("user_id", m.userId)
+            put("username", m.username)
+            put("name", m.name)
+            put("profile_pic", m.profilePic)
+            put("updated_at", now)
+        }
+        val inserted = db.insertWithOnConflict("users", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        if (inserted == -1L) {
+            values.remove("user_id")
+            db.update("users", values, "user_id = ?", arrayOf(m.userId.toString()))
+        }
+    }
+    // ===== ADD UNTIL HERE =====
+
     /** Highest conversation_seq we know for this conversation (0 if unknown). */
     suspend fun lastSeq(conversationId: Int): Int = withContext(Dispatchers.IO) {
         try {
@@ -152,6 +407,7 @@ object LocalChatStore {
                                 isMuted = !c.isNull(9) && c.getLong(9) > now,
                                 isPinned = c.getInt(10) == 1,
                                 profilePic = c.getString(11),
+                                isGroup = isGroup,                 // <-- ADD
                                 // TODO: lastMessageStatus (ticks) comes from the v_message_status view
                             )
                         )

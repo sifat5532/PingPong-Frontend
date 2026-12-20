@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -51,6 +53,9 @@ fun ConversationScreen(
     peerName: String? = null,
     peerOnline: Boolean = false,
     peerPic: String? = null,   // <-- add back; the type must match what PingPongApp.kt passes
+    isGroup: Boolean = false,              // <-- ADD
+    onAddMembers: () -> Unit = {},         // <-- ADD
+    onGroupInfo: () -> Unit = {},          // <-- ADD
     modifier: Modifier = Modifier,
 ) {
     val isReal = peerName != null // false = the old dummy-data path
@@ -72,10 +77,11 @@ fun ConversationScreen(
     val typingMap by ConversationSession.typing.collectAsState()
     val peerTyping = isReal && !typingMap[chatId].isNullOrEmpty()
     val liveChat = if (isReal) {
-        chat.copy(isOnline = presence?.online ?: peerOnline, isTyping = peerTyping)
+        chat.copy(isOnline = !isGroup && (presence?.online ?: peerOnline), isTyping = peerTyping)
     } else chat
     val status = when {
         liveChat.isTyping -> "typing…"
+        isGroup -> "Group chat"
         liveChat.isOnline -> "online"
         isReal -> lastSeenLabel(presence?.lastSeenAtMillis)
         else -> "last seen recently"
@@ -117,7 +123,10 @@ fun ConversationScreen(
     }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ConversationTopBar(chat = liveChat, status = status, peerPic = peerPic, onBack = onBack)
+        ConversationTopBar(
+            chat = liveChat, status = status, peerPic = peerPic, onBack = onBack,
+            isGroup = isGroup, onAddMembers = onAddMembers, onGroupInfo = onGroupInfo
+        )
 
         LazyColumn(
             state = listState,
@@ -156,7 +165,11 @@ private fun lastSeenLabel(millis: Long?): String {
 }
 
 @Composable
-private fun ConversationTopBar(chat: Chat, status: String, peerPic: String?, onBack: () -> Unit) {    val cs = MaterialTheme.colorScheme
+private fun ConversationTopBar(
+    chat: Chat, status: String, peerPic: String?, onBack: () -> Unit,
+    isGroup: Boolean, onAddMembers: () -> Unit, onGroupInfo: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
     val highlight = chat.isTyping || chat.isOnline
     Surface(color = cs.surface, shadowElevation = 3.dp) {
         Row(
@@ -184,8 +197,13 @@ private fun ConversationTopBar(chat: Chat, status: String, peerPic: String?, onB
                     )
                 }
             }
-            IconButton(onClick = { /* TODO voice call */ }) { Icon(Icons.Default.Call, "Voice call") }
-            IconButton(onClick = { /* TODO video call */ }) { Icon(Icons.Default.Videocam, "Video call") }
+            if (isGroup) {
+                IconButton(onClick = onAddMembers) { Icon(Icons.Default.PersonAdd, "Add members") }
+                IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, "Group info") }
+            } else {
+                IconButton(onClick = { /* TODO voice call */ }) { Icon(Icons.Default.Call, "Voice call") }
+                IconButton(onClick = { /* TODO video call */ }) { Icon(Icons.Default.Videocam, "Video call") }
+            }
         }
     }
 }
