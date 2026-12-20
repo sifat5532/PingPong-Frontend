@@ -31,15 +31,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.sifat.pingpong.data.chat.ConversationRepository
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
+import com.sifat.pingpong.ui.newchat.NewChatScreen
 import com.sifat.pingpong.ui.profile.EditProfileScreen
 import com.sifat.pingpong.ui.profile.ProfileScreen
+import kotlinx.coroutines.launch
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     Chats("Chats", Icons.AutoMirrored.Filled.Chat),
@@ -60,8 +64,28 @@ fun PingPongApp(
     var profileName by rememberSaveable { mutableStateOf("Your Name") }
     var profileBio by rememberSaveable { mutableStateOf("") }
 
+    // ===== ADD FROM HERE =====
+    // New chat (search users) + a real conversation opened from it
+    var showNewChat by rememberSaveable { mutableStateOf(false) }
+    var showRealChat by rememberSaveable { mutableStateOf(false) }
+    var realChatId by rememberSaveable { mutableIntStateOf(0) }
+    var realChatName by rememberSaveable { mutableStateOf("") }
+    var realChatOnline by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun closeRealChat() {
+        val id = realChatId
+        showRealChat = false
+        scope.launch { ConversationRepository.exitConversation(id) } // conversation:openOrExit (exit)
+    }
+    // ===== ADD UNTIL HERE =====
+
     BackHandler(enabled = openChatId != null) { openChatId = null }
     BackHandler(enabled = showEditProfile) { showEditProfile = false }
+    // ===== ADD FROM HERE (must stay BELOW the two lines above: the last handler wins) =====
+    BackHandler(enabled = showNewChat) { showNewChat = false }
+    BackHandler(enabled = showRealChat) { closeRealChat() }
+    // ===== ADD UNTIL HERE =====
 
     // FIX: this themed background sits behind the slide/fade transitions.
     // Before, the window's (light) background showed through in dark mode.
@@ -95,7 +119,8 @@ fun PingPongApp(
                     onDarkThemeChange = onDarkThemeChange,
                     profileName = profileName,
                     profileBio = profileBio,
-                    onEditProfile = { showEditProfile = true }
+                    onEditProfile = { showEditProfile = true },
+                    onNewChat = { showNewChat = true }
                 )
             } else {
                 ConversationScreen(chatId = chatId, onBack = { openChatId = null })
@@ -120,7 +145,41 @@ fun PingPongApp(
                 }
             )
         }
-    }
+
+        // ===== ADD FROM HERE =====
+        // New chat: search users by username, then start a direct conversation
+        AnimatedVisibility(
+            visible = showNewChat,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            NewChatScreen(
+                onBack = { showNewChat = false },
+                onConversationOpened = { conversationId, peerName, peerOnline ->
+                    realChatId = conversationId
+                    realChatName = peerName
+                    realChatOnline = peerOnline
+                    showRealChat = true
+                    showNewChat = false
+                }
+            )
+        }
+
+        // The conversation that was just created and opened on the server
+        AnimatedVisibility(
+            visible = showRealChat,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            ConversationScreen(
+                chatId = realChatId,
+                onBack = { closeRealChat() },
+                peerName = realChatName,
+                peerOnline = realChatOnline
+            )
+        }
+        // ===== ADD UNTIL HERE =====
+    }   // <- this closes the Box (already exists)
 }
 
 @Composable
@@ -133,6 +192,7 @@ private fun HomeScaffold(
     profileName: String,
     profileBio: String,
     onEditProfile: () -> Unit,
+    onNewChat: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Scaffold(
@@ -155,7 +215,7 @@ private fun HomeScaffold(
                 exit = scaleOut() + fadeOut()
             ) {
                 FloatingActionButton(
-                    onClick = { /* TODO: search username & start a new chat */ },
+                    onClick = onNewChat,
                     containerColor = cs.primary,
                     contentColor = cs.onPrimary
                 ) {

@@ -1,264 +1,616 @@
-Your last change (the "Your session has expired" banner on the login screen) is replaced by this one, so **don't apply it**. If you already applied part of it, revert it. The new flow works like this:
+I read the frontend repo and the backend `src/user` and `src/chat` code. The flow is: the FAB opens a "New chat" screen, which searches via `user:search`. Tapping **Start conversation** sends `conversation:create` (direct), and on success it sends `conversation:openOrExit` (open). The real conversation screen then opens.
 
-- **Logout:** tapping "Log out" opens a confirmation dialog, and the logout only happens if the user confirms.
-- **Refresh token rejected (401):** the app does **not** log out immediately. It sets a "session ended" flag and shows a dialog over the current screen: "Session ended. Please log in again." The session is wiped only when the user taps the dialog's button, and then the login screen appears.
+No new dependencies and no manifest changes are needed.
 
-No new files are needed. There are three edits, in `AuthRepository.kt`, `MainActivity.kt` and `ProfileScreen.kt`.
+## 1. NEW FILE: `data/user/UserRepository.kt`
 
----
+Create a new package first: right-click `com.sifat.pingpong.data` → **New → Package** → `user`.
 
-## 1. Edit `AuthRepository.kt`
-
-File: `app/src/main/java/com/sifat/pingpong/data/auth/AuthRepository.kt`
-
-### 1.1 Add the flag (inside `object AuthRepository`, about line 70)
-
-Add these lines right after the `refreshMutex` line:
+Path: `app/src/main/java/com/sifat/pingpong/data/user/UserRepository.kt`
 
 ```kotlin
-    // Only ONE refresh at a time: the backend revokes the device if a refresh token is used twice.
-    private val refreshMutex = Mutex()
+package com.sifat.pingpong.data.user
+
+import com.sifat.pingpong.data.ws.WebSocketManager
+import org.json.JSONException
+import org.json.JSONObject
+
+data class UserSummary(
+    val userId: Int,
+    val username: String,
+    val name: String,
+    val bio: String?,
+    val profilePicUrl: String?,
+)
+
+sealed interface SearchResult {
+    data class Success(val users: List<UserSummary>) : SearchResult
+    data class Failure(val message: String) : SearchResult
+}
+
+/** Talks to the backend's src/user (websocket event 'user:search'). */
+object UserRepository {
+
+    /** The backend requires 2..50 characters. */
+    suspend fun searchUsers(query: String): SearchResult {
+        val response = WebSocketManager.request("user:search", JSONObject().put("query", query))
+        if (!response.success) {
+            return SearchResult.Failure(response.error ?: "Search failed. Please try again.")
+        }
+        val array = response.data?.optJSONArray("users")
+            ?: return SearchResult.Failure("The server sent an unexpected response.")
+
+        return try {
+            val users = buildList {
+                for (i in 0 until array.length()) {
+                    val u = array.optJSONObject(i) ?: continue
+                    add(
+                        UserSummary(
+                            userId = u.getInt("user_id"),
+                            username = u.getString("username"),
+                            name = u.getString("name"),
+                            bio = u.stringOrNull("bio"),
+                            profilePicUrl = u.stringOrNull("profile_pic_url"),
+                        )
+                    )
+                }
+            }
+            SearchResult.Success(users)
+        } catch (e: JSONException) {
+            SearchResult.Failure("The server sent an unexpected response.")
+        }
+    }
+
+    // JSON null must not become the text "null"
+    private fun JSONObject.stringOrNull(key: String): String? =
+        if (isNull(key)) null else getString(key)
+}
+```
+
+## 2. NEW FILE: `data/chat/ConversationRepository.kt`
+
+Create a new package: right-click `com.sifat.pingpong.data` → **New → Package** → `chat`.
+
+Path: `app/src/main/java/com/sifat/pingpong/data/chat/ConversationRepository.kt`
+
+```kotlin
+package com.sifat.pingpong.data.chat
+
+import com.sifat.pingpong.data.ws.WebSocketManager
+import org.json.JSONArray
+import org.json.JSONObject
+
+sealed interface StartConversationResult {
+    data class Success(val conversationId: Int, val peerOnline: Boolean) : StartConversationResult
+    data class Failure(val message: String) : StartConversationResult
+}
+
+/** Talks to the backend's src/chat (websocket events 'conversation:create' and 'conversation:openOrExit'). */
+object ConversationRepository {
+
+    /**
+     * 1) conversation:create (direct, one participant)
+     * 2) only if that worked: conversation:openOrExit with action = "open"
+     * Creating a direct conversation that already exists just returns the existing one.
+     */
+    suspend fun startDirectConversation(otherUserId: Int): StartConversationResult {
+        val created = WebSocketManager.request(
+            "conversation:create",
+            JSONObject()
+                .put("type", "direct")
+                .put("participants", JSONArray().put(otherUserId))
+        )
+        if (!created.success) {
+            return StartConversationResult.Failure(created.error ?: "Couldn't create the conversation.")
+        }
+        val createdData = created.data
+            ?: return StartConversationResult.Failure("The server sent an unexpected response.")
+        if (!createdData.optBoolean("created", false)) {
+            return StartConversationResult.Failure(
+                createdData.optString("message").takeIf { it.isNotBlank() }
+                    ?: "Couldn't create the conversation."
+            )
+        }
+        val conversationId = createdData.optInt("conversation_id", -1)
+        if (conversationId <= 0) {
+            return StartConversationResult.Failure("The server sent an unexpected response.")
+        }
+
+        // TODO(local db): last_message_seq_num is 0 because the app has no local database yet.
+        // The server accepts any value <= the conversation's last seq. Send the real one later.
+        val opened = WebSocketManager.request(
+            "conversation:openOrExit",
+            JSONObject()
+                .put("conversation_id", conversationId)
+                .put("action", "open")
+                .put("last_message_seq_num", 0)
+        )
+        if (!opened.success) {
+            return StartConversationResult.Failure(opened.error ?: "Couldn't open the conversation.")
+        }
+        val openedData = opened.data
+            ?: return StartConversationResult.Failure("The server sent an unexpected response.")
+        if (!openedData.optBoolean("opened", false)) {
+            return StartConversationResult.Failure(
+                openedData.optString("message").takeIf { it.isNotBlank() }
+                    ?: "Couldn't open the conversation."
+            )
+        }
+        val peerOnline = openedData.optJSONObject("presence")?.optBoolean("online", false) ?: false
+        return StartConversationResult.Success(conversationId, peerOnline)
+    }
+
+    /** Tells the server this socket left the conversation (needed for the seen status). Best effort. */
+    suspend fun exitConversation(conversationId: Int) {
+        WebSocketManager.request(
+            "conversation:openOrExit",
+            JSONObject()
+                .put("conversation_id", conversationId)
+                .put("action", "exit")
+        )
+    }
+}
+```
+
+## 3. NEW FILE: `ui/newchat/NewChatScreen.kt`
+
+Create a new package: right-click `com.sifat.pingpong.ui` → **New → Package** → `newchat`.
+
+Path: `app/src/main/java/com/sifat/pingpong/ui/newchat/NewChatScreen.kt`
+
+```kotlin
+package com.sifat.pingpong.ui.newchat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.sifat.pingpong.data.chat.ConversationRepository
+import com.sifat.pingpong.data.chat.StartConversationResult
+import com.sifat.pingpong.data.user.SearchResult
+import com.sifat.pingpong.data.user.UserRepository
+import com.sifat.pingpong.data.user.UserSummary
+import com.sifat.pingpong.ui.auth.MessageBanner
+import com.sifat.pingpong.ui.components.Avatar
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun NewChatScreen(
+    onBack: () -> Unit,
+    onConversationOpened: (conversationId: Int, peerName: String, peerOnline: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+
+    var query by rememberSaveable { mutableStateOf("") }
+    var users by remember { mutableStateOf<List<UserSummary>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var startingUserId by remember { mutableStateOf<Int?>(null) }
+    var startError by remember { mutableStateOf<String?>(null) }
+
+    // usernames are lowercase on the backend; "@name" works too
+    val cleanQuery = query.trim().removePrefix("@").lowercase()
+
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    // Runs again (and cancels the previous run) on every keystroke, so delay() works as a debounce.
+    LaunchedEffect(cleanQuery) {
+        searchError = null
+        if (cleanQuery.length < 2) { // the backend needs at least 2 characters
+            users = emptyList()
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        delay(350)
+        when (val result = UserRepository.searchUsers(cleanQuery)) {
+            is SearchResult.Success -> users = result.users
+            is SearchResult.Failure -> {
+                users = emptyList()
+                searchError = result.message
+            }
+        }
+        searching = false
+    }
+
+    fun startConversation(user: UserSummary) {
+        if (startingUserId != null) return
+        startError = null
+        startingUserId = user.userId
+        scope.launch {
+            when (val result = ConversationRepository.startDirectConversation(user.userId)) {
+                is StartConversationResult.Success ->
+                    onConversationOpened(result.conversationId, user.name, result.peerOnline)
+                is StartConversationResult.Failure -> startError = result.message
+            }
+            startingUserId = null
+        }
+    }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(cs.background) // opaque, so nothing shows through while sliding
+            .imePadding()
+    ) {
+        Surface(color = cs.surface, shadowElevation = 3.dp) {
+            Row(
+                Modifier.statusBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                Text(
+                    "New chat",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        TextField(
+            value = query,
+            onValueChange = { if (it.length <= 51) query = it; startError = null },
+            placeholder = { Text("Search by username") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(28.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = cs.surfaceContainer,
+                unfocusedContainerColor = cs.surfaceContainer,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .focusRequester(focusRequester)
+        )
+
+        startError?.let {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                MessageBanner(it, isError = true)
+            }
+        }
+
+        val error = searchError
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                cleanQuery.length < 2 -> CenterHint("Type at least 2 characters to search by username.")
+                error != null -> CenterHint(error, isError = true)
+                searching && users.isEmpty() -> CircularProgressIndicator(
+                    Modifier.align(Alignment.TopCenter).padding(top = 32.dp)
+                )
+                users.isEmpty() -> CenterHint("No users found.")
+                else -> LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+                    items(users, key = { it.userId }) { user ->
+                        UserRow(
+                            user = user,
+                            starting = startingUserId == user.userId,
+                            enabled = startingUserId == null,
+                            onStart = { startConversation(user) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserRow(
+    user: UserSummary,
+    starting: Boolean,
+    enabled: Boolean,
+    onStart: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(name = user.name)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                user.name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "@${user.username}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!user.bio.isNullOrBlank()) {
+                Text(
+                    user.bio,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Button(
+            onClick = onStart,
+            enabled = enabled,
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp)
+        ) {
+            if (starting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = cs.onPrimary
+                )
+            } else {
+                Text("Start conversation", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CenterHint(text: String, isError: Boolean = false) {
+    val cs = MaterialTheme.colorScheme
+    Text(
+        text,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
+        textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (isError) cs.error else cs.onSurfaceVariant
+    )
+}
+```
+
+## 4. EDIT `ConversationScreen.kt`
+
+File: `app/src/main/java/com/sifat/pingpong/ui/conversation/ConversationScreen.kt`
+
+Right now the screen does `DummyData.chats.first { it.id == chatId }`, which would crash for a real server conversation id. It also shows fake messages. This edit adds two optional parameters. When `peerName` is set, the screen builds the chat from it and starts with no messages. Dummy chats keep working.
+
+**4.1** Edit the function signature (about line 52):
+
+```kotlin
+@Composable
+fun ConversationScreen(
+    chatId: Int,
+    onBack: () -> Unit,
+    peerName: String? = null,        // <-- ADD (set = real conversation from the server)
+    peerOnline: Boolean = false,     // <-- ADD
+    modifier: Modifier = Modifier,
+) {
+```
+
+**4.2** Replace these two lines directly under the signature (about lines 57–58):
+
+```kotlin
+    val chat = remember(chatId) { DummyData.chats.first { it.id == chatId } }
+    val messages = remember(chatId) { DummyData.messagesFor(chatId).toMutableStateList() }
+```
+
+with:
+
+```kotlin
+    val chat = remember(chatId, peerName) {
+        if (peerName != null) {
+            Chat(id = chatId, name = peerName, lastMessage = "", time = "", isOnline = peerOnline)
+        } else {
+            DummyData.chats.first { it.id == chatId }
+        }
+    }
+    val messages = remember(chatId, peerName) {
+        (if (peerName != null) emptyList<Message>() else DummyData.messagesFor(chatId)).toMutableStateList()
+    }
+```
+
+Leave `var draft ...` and everything below unchanged. `Chat` and `Message` are already imported in this file.
+
+## 5. EDIT `PingPongApp.kt`
+
+File: `app/src/main/java/com/sifat/pingpong/ui/PingPongApp.kt`
+
+**5.1 Imports.** Add these four lines.
+
+After `import androidx.compose.runtime.mutableStateOf` (about line 33):
+```kotlin
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope      // <-- ADD
+import androidx.compose.runtime.saveable.rememberSaveable
+```
+
+Before `import com.sifat.pingpong.ui.calls.CallsScreen` (about line 38):
+```kotlin
+import com.sifat.pingpong.data.chat.ConversationRepository  // <-- ADD
+import com.sifat.pingpong.ui.calls.CallsScreen
+```
+
+After `import com.sifat.pingpong.ui.conversation.ConversationScreen` (about line 40):
+```kotlin
+import com.sifat.pingpong.ui.conversation.ConversationScreen
+import com.sifat.pingpong.ui.newchat.NewChatScreen          // <-- ADD
+import com.sifat.pingpong.ui.profile.EditProfileScreen
+```
+
+After the last import (`import com.sifat.pingpong.ui.profile.ProfileScreen`, about line 42):
+```kotlin
+import com.sifat.pingpong.ui.profile.ProfileScreen
+import kotlinx.coroutines.launch                            // <-- ADD
+```
+
+**5.2 State, `closeRealChat` and back handlers.** In `PingPongApp(...)`, find this block (about lines 57–68):
+
+```kotlin
+    var profileName by rememberSaveable { mutableStateOf("Your Name") }
+    var profileBio by rememberSaveable { mutableStateOf("") }
+
+    BackHandler(enabled = openChatId != null) { openChatId = null }
+    BackHandler(enabled = showEditProfile) { showEditProfile = false }
+```
+
+Change it to:
+
+```kotlin
+    var profileName by rememberSaveable { mutableStateOf("Your Name") }
+    var profileBio by rememberSaveable { mutableStateOf("") }
 
     // ===== ADD FROM HERE =====
-    private val _sessionEnded = MutableStateFlow(false)
+    // New chat (search users) + a real conversation opened from it
+    var showNewChat by rememberSaveable { mutableStateOf(false) }
+    var showRealChat by rememberSaveable { mutableStateOf(false) }
+    var realChatId by rememberSaveable { mutableIntStateOf(0) }
+    var realChatName by rememberSaveable { mutableStateOf("") }
+    var realChatOnline by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
-    /** true = the server rejected our refresh token; the UI must tell the user, then call [acknowledgeSessionEnded]. */
-    val sessionEnded: StateFlow<Boolean> = _sessionEnded.asStateFlow()
-
-    /** Called when the user taps OK on the "Session ended" dialog: now the real local logout happens. */
-    fun acknowledgeSessionEnded() {
-        _session.value = null          // MainActivity switches to the login screen, the websocket disconnects
-        _sessionEnded.value = false
+    fun closeRealChat() {
+        val id = realChatId
+        showRealChat = false
+        scope.launch { ConversationRepository.exitConversation(id) } // conversation:openOrExit (exit)
     }
+    // ===== ADD UNTIL HERE =====
+
+    BackHandler(enabled = openChatId != null) { openChatId = null }
+    BackHandler(enabled = showEditProfile) { showEditProfile = false }
+    // ===== ADD FROM HERE (must stay BELOW the two lines above: the last handler wins) =====
+    BackHandler(enabled = showNewChat) { showNewChat = false }
+    BackHandler(enabled = showRealChat) { closeRealChat() }
     // ===== ADD UNTIL HERE =====
 ```
 
-### 1.2 Guard at the start of `doRefresh` (about line 160)
-
-Current:
+**5.3 Overlays.** Further down, find the end of the `EditProfileScreen` overlay (about lines 118–130). Add the new block right after it, before the `}` that closes the `Box`:
 
 ```kotlin
-    private fun doRefresh(staleAccessToken: String?): RefreshResult {
-        val current = _session.value ?: return RefreshResult.SESSION_ENDED
-```
-
-New:
-
-```kotlin
-    private fun doRefresh(staleAccessToken: String?): RefreshResult {
-        // the refresh token is already dead and the dialog is showing: never send it again
-        if (_sessionEnded.value) return RefreshResult.SESSION_ENDED        // <-- ADD this line
-        val current = _session.value ?: return RefreshResult.SESSION_ENDED
-```
-
-### 1.3 Replace the 401 block in `doRefresh` (about line 190)
-
-Current:
-
-```kotlin
-        if (response.status == 401) {
-            // refresh token invalid / expired / reused, or this device was logged out
-            Log.w(TAG, "Refresh token rejected (401): logging out locally")
-            store.clear()
-            _session.value = null
-            return RefreshResult.SESSION_ENDED
-        }
-```
-
-New:
-
-```kotlin
-        if (response.status == 401) {
-            // refresh token invalid / expired / reused, or this device was logged out.
-            // The saved session is useless now, so wipe it from disk, but keep the in-memory one until
-            // the user has seen the "Session ended" dialog (see acknowledgeSessionEnded).
-            Log.w(TAG, "Refresh token rejected (401): session ended")
-            store.clear()
-            _sessionEnded.value = true
-            return RefreshResult.SESSION_ENDED
-        }
-```
-
----
-
-## 2. Edit `MainActivity.kt`
-
-File: `app/src/main/java/com/sifat/pingpong/MainActivity.kt`
-
-### 2.1 Imports (about line 13)
-
-Add these after `import androidx.compose.foundation.isSystemInDarkTheme`:
-
-```kotlin
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.AlertDialog          // <-- ADD
-import androidx.compose.material3.Text                 // <-- ADD
-import androidx.compose.material3.TextButton           // <-- ADD
-import androidx.compose.runtime.DisposableEffect
-```
-
-### 2.2 Show the dialog (inside `setContent`, about line 62)
-
-Inside `PingPongTheme(darkTheme = darkTheme) { ... }`, add the dialog right after the existing `if (session == null) { ... } else { ... }` block.
-
-Current:
-
-```kotlin
-            PingPongTheme(darkTheme = darkTheme) {
-                val session by AuthRepository.session.collectAsState()
-                if (session == null) {
-                    AuthFlow() // not logged in: only login / register
-                } else {
-                    PingPongApp(
-                        darkTheme = darkTheme,
-                        onDarkThemeChange = { darkTheme = it }
-                    )
+            EditProfileScreen(
+                name = profileName,
+                username = "username",
+                bio = profileBio,
+                onBack = { showEditProfile = false },
+                onSave = { newName, newBio ->
+                    profileName = newName
+                    profileBio = newBio
+                    showEditProfile = false
                 }
-            }
-```
-
-New:
-
-```kotlin
-            PingPongTheme(darkTheme = darkTheme) {
-                val session by AuthRepository.session.collectAsState()
-                if (session == null) {
-                    AuthFlow() // not logged in: only login / register
-                } else {
-                    PingPongApp(
-                        darkTheme = darkTheme,
-                        onDarkThemeChange = { darkTheme = it }
-                    )
-                }
-
-                // ===== ADD FROM HERE =====
-                // The server rejected our refresh token (expired / reused / device logged out).
-                // The user can't dismiss this: tapping the button performs the logout.
-                val sessionEnded by AuthRepository.sessionEnded.collectAsState()
-                if (sessionEnded) {
-                    AlertDialog(
-                        onDismissRequest = { },
-                        title = { Text("Session ended") },
-                        text = { Text("Please log in again.") },
-                        confirmButton = {
-                            TextButton(onClick = { AuthRepository.acknowledgeSessionEnded() }) {
-                                Text("Log in")
-                            }
-                        }
-                    )
-                }
-                // ===== ADD UNTIL HERE =====
-            }
-```
-
----
-
-## 3. Edit `ProfileScreen.kt`
-
-File: `app/src/main/java/com/sifat/pingpong/ui/profile/ProfileScreen.kt`
-
-### 3.1 Imports (about line 24 and 29)
-
-Add two Material 3 imports in the alphabetical block:
-
-```kotlin
-import androidx.compose.material3.AlertDialog          // <-- ADD (before Icon)
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton           // <-- ADD (after Text)
-```
-
-Add three runtime imports around the existing `remember` imports:
-
-```kotlin
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue               // <-- ADD
-import androidx.compose.runtime.mutableStateOf         // <-- ADD
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue               // <-- ADD
-```
-
-### 3.2 Add the state (inside `ProfileScreen`, about line 52)
-
-Add this right after `val cs = MaterialTheme.colorScheme`:
-
-```kotlin
-    val cs = MaterialTheme.colorScheme
-    var showLogoutConfirm by remember { mutableStateOf(false) }        // <-- ADD this line
-    val isDebuggable = remember {
-```
-
-### 3.3 Replace the Session block (about line 100)
-
-Current (the block you marked with `ADD FROM HERE` / `ADD UNTIL HERE`):
-
-```kotlin
-        // ===== ADD FROM HERE =====
-        Spacer(Modifier.height(20.dp))
-        SectionLabel("Session")
-        SettingsCard {
-            SettingsRow(
-                icon = Icons.AutoMirrored.Filled.Logout,
-                title = "Log out",
-                subtitle = "Sign out of this device",
-                onClick = { scope.launch { AuthRepository.logout() } }
-            )
-        }
-        // ===== ADD UNTIL HERE =====
-```
-
-New:
-
-```kotlin
-        Spacer(Modifier.height(20.dp))
-        SectionLabel("Session")
-        SettingsCard {
-            SettingsRow(
-                icon = Icons.AutoMirrored.Filled.Logout,
-                title = "Log out",
-                subtitle = "Sign out of this device",
-                onClick = { showLogoutConfirm = true }          // <-- CHANGED: only opens the dialog
             )
         }
 
         // ===== ADD FROM HERE =====
-        if (showLogoutConfirm) {
-            AlertDialog(
-                onDismissRequest = { showLogoutConfirm = false },
-                title = { Text("Log out?") },
-                text = { Text("You will be signed out of this device.") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showLogoutConfirm = false
-                        scope.launch { AuthRepository.logout() }
-                    }) { Text("Log out", color = cs.error) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showLogoutConfirm = false }) { Text("Cancel") }
+        // New chat: search users by username, then start a direct conversation
+        AnimatedVisibility(
+            visible = showNewChat,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            NewChatScreen(
+                onBack = { showNewChat = false },
+                onConversationOpened = { conversationId, peerName, peerOnline ->
+                    realChatId = conversationId
+                    realChatName = peerName
+                    realChatOnline = peerOnline
+                    showRealChat = true
+                    showNewChat = false
                 }
             )
         }
+
+        // The conversation that was just created and opened on the server
+        AnimatedVisibility(
+            visible = showRealChat,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            ConversationScreen(
+                chatId = realChatId,
+                onBack = { closeRealChat() },
+                peerName = realChatName,
+                peerOnline = realChatOnline
+            )
+        }
         // ===== ADD UNTIL HERE =====
+    }   // <- this closes the Box (already exists)
+}       // <- this closes PingPongApp (already exists)
 ```
 
----
+**5.4 `HomeScaffold` call.** In the same file, find the call (about line 96) and add one argument:
 
-## How to test
+```kotlin
+                    profileBio = profileBio,
+                    onEditProfile = { showEditProfile = true },
+                    onNewChat = { showNewChat = true }          // <-- ADD (and add the comma on the line above)
+                )
+```
 
-1. **Logout confirmation:** open Profile and tap **Log out**. The dialog "Log out?" appears. **Cancel** closes it and you stay logged in. **Log out** signs you out and shows the login screen.
-2. **Session ended dialog:**
-    - In the backend `.env`, set `ACCESS_TOKEN_EXP_SECONDS=30` and restart the backend, then log in.
-    - In the database, set `revoked_at = now()` on that device's row.
-    - Wait more than 40s, then press Home and reopen the app, or tap **Log out** and confirm.
-    - You should see the "Session ended" dialog on top of the app. Tapping outside or pressing Back does nothing. Tapping **Log in** shows the login screen.
-3. **Normal flow:** with a valid session, nothing changes. Tokens refresh silently and no dialog appears.
+**5.5 `HomeScaffold` signature.** At the bottom of the file (about line 142):
+
+```kotlin
+    profileBio: String,
+    onEditProfile: () -> Unit,
+    onNewChat: () -> Unit,          // <-- ADD
+) {
+```
+
+**5.6 FAB.** In `HomeScaffold`, inside `floatingActionButton` (about line 168), replace:
+
+```kotlin
+                    onClick = { /* TODO: search username & start a new chat */ },
+```
+with:
+```kotlin
+                    onClick = onNewChat,
+```
+
+## 6. Backend fix you will hit when testing (`pingpong` repo)
+
+File: `src/chat/chat.service.js`, function `notifyTheParticipants` (the last function in the file).
+
+```javascript
+    for (const participant_id of participant_ids) {
+        const participantSockets = getSocketsByUserId(participant_id);
+        if (!participantSockets) continue;      // <-- ADD this line
+        for (const participantSocket of participantSockets) {
+```
+
+If the other user is offline, `getSocketsByUserId` returns `undefined`, and `for...of undefined` throws. `notifyTheParticipants` is async and called without `await` in `createConversation`, so the rejection is unhandled and Node 15+ kills the server. The same pattern exists in `deleteReceivedMessages` (`for (const senderSocket of senderSockets)`). Use `getSocketsByUserId(sender_id) ?? []` there.
+
+## 7. How to test
+
+1. Run the backend and log in on two devices or accounts. The search skips yourself and blocked users.
+2. Tap the pencil FAB on the Chats tab and type at least 2 characters. It matches the username prefix or part of the name, and `@name` works.
+3. Tap **Start conversation**. The server console should show `conversation:create` and then `conversation:openOrExit`, and the conversation screen slides in. The top bar shows "online" if the other user is connected.
+4. Press back. The app sends `conversation:openOrExit` (exit).
 
 ## Things to know
 
-- While the "Session ended" dialog is open, the app will not send the dead refresh token again, which is what the guard in 1.2 does. That avoids a second reuse detection.
-- The saved session is wiped from disk as soon as the 401 arrives. If Android kills the app while the dialog is showing, the user simply lands on the login screen next time, without the message.
-- If you log out manually while the access token is expired, the logout call refreshes first. If that refresh gets a 401, the "Session ended" dialog appears instead, which is correct because the session was dead anyway.
+- The Chats tab still shows `DummyData`, so the new conversation won't appear in the list until the local SQLite layer exists. Messages typed in the real conversation are also local-only for now.
+- Creating a direct conversation with someone you already chat with returns the existing id, so it opens normally.
+- Going to the background and returning does not re-send "open" yet. The WebSocket reconnects as a new server-side socket, so the server forgets the open conversation. Hooking `onStart`/`onStop` for this is a good next step, as in your "when a chat is opened or closed" note.
+- If the access token has expired (no refresh yet), requests fail with "Not connected" and the screen shows that message.

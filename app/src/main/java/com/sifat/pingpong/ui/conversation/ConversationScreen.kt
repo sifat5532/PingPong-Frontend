@@ -46,10 +46,20 @@ import java.util.Locale
 fun ConversationScreen(
     chatId: Int,
     onBack: () -> Unit,
+    peerName: String? = null,
+    peerOnline: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val chat = remember(chatId) { DummyData.chats.first { it.id == chatId } }
-    val messages = remember(chatId) { DummyData.messagesFor(chatId).toMutableStateList() }
+    val chat = remember(chatId, peerName) {
+        if (peerName != null) {
+            Chat(id = chatId, name = peerName, lastMessage = "", time = "", isOnline = peerOnline)
+        } else {
+            DummyData.chats.first { it.id == chatId }
+        }
+    }
+    val messages = remember(chatId, peerName) {
+        (if (peerName != null) emptyList<Message>() else DummyData.messagesFor(chatId)).toMutableStateList()
+    }
     var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
