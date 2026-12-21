@@ -125,6 +125,20 @@ object AuthRepository {
         }.await()
     }
 
+    suspend fun updateNames(name: String, username: String) {
+        refreshMutex.withLock {
+            val current = _session.value ?: return
+            val updated = current.copy(name = name, username = username)
+            if (updated == current) return
+            try {
+                store.save(updated)
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't store the new name", e)
+            }
+            _session.value = updated
+        }
+    }
+
     /**
      * Saves the new dp file name (answer of POST /profile/uploadDP) into the session, so the Profile
      * and Edit profile screens show it. Takes the refresh lock so it can't overwrite a token refresh.

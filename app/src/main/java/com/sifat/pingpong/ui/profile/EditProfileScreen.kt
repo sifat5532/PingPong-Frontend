@@ -39,12 +39,13 @@ import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.profile.DpResult
 import com.sifat.pingpong.data.profile.ProfileRepository
+import com.sifat.pingpong.data.profile.UserProfileRepository
 import com.sifat.pingpong.ui.auth.MessageBanner
 import com.sifat.pingpong.ui.components.Avatar
 import kotlinx.coroutines.launch
 
 private const val MAX_NAME = 100 // same limits as the backend
-private const val MAX_BIO = 250
+private const val MAX_BIO = 200
 
 @Composable
 fun EditProfileScreen(
@@ -52,7 +53,7 @@ fun EditProfileScreen(
     username: String,
     bio: String,
     onBack: () -> Unit,
-    onSave: (name: String, bio: String) -> Unit,
+    onSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -60,10 +61,14 @@ fun EditProfileScreen(
     val scope = rememberCoroutineScope()
     val session by AuthRepository.session.collectAsState()
 
-    var draftName by rememberSaveable { mutableStateOf(name) }
-    var draftBio by rememberSaveable { mutableStateOf(bio) }
-    val canSave = draftName.isNotBlank() &&
-            (draftName.trim() != name || draftBio.trim() != bio)
+    var draftName by rememberSaveable(name) { mutableStateOf(name) }
+    var draftUsername by rememberSaveable(username) { mutableStateOf(username) }
+    var draftBio by rememberSaveable(bio) { mutableStateOf(bio) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val usernameOk = Regex("^[a-z][a-z0-9_]{0,49}$").matches(draftUsername)
+    val canSave = !saving && usernameOk && draftName.isNotBlank() &&
+            (draftName.trim() != name || draftUsername != username || draftBio.trim() != bio)
 
     // The dp is saved on its own: picking a photo uploads it right away, "Save" is not involved.
     var uploadingDp by remember { mutableStateOf(false) }
@@ -103,9 +108,21 @@ fun EditProfileScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 TextButton(
-                    onClick = { onSave(draftName.trim(), draftBio.trim()) },
+                    onClick = {
+                        saving = true
+                        saveError = null
+                        scope.launch {
+                            saveError = UserProfileRepository.save(
+                                name = draftName.trim().takeIf { it != name },
+                                username = draftUsername.takeIf { it != username },
+                                bio = draftBio.trim().takeIf { it != bio },
+                            )
+                            saving = false
+                            if (saveError == null) onSaved()
+                        }
+                    },
                     enabled = canSave
-                ) { Text("Save") }
+                ) { Text(if (saving) "Saving…" else "Save") }
             }
         }
 
@@ -175,6 +192,10 @@ fun EditProfileScreen(
                 Spacer(Modifier.height(12.dp))
                 MessageBanner(it, isError = true)
             }
+            saveError?.let {
+                Spacer(Modifier.height(12.dp))
+                MessageBanner(it, isError = true)
+            }
 
             Spacer(Modifier.height(24.dp))
 
@@ -190,14 +211,14 @@ fun EditProfileScreen(
             Spacer(Modifier.height(12.dp))
 
             OutlinedTextField(
-                value = "@$username",
-                onValueChange = {},
+                value = draftUsername,
+                onValueChange = { if (it.length <= 50) draftUsername = it.lowercase() },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Username") },
+                prefix = { Text("@") },
                 singleLine = true,
-                readOnly = true,
-                enabled = false,
-                supportingText = { Text("Username can't be changed here") }
+                isError = !usernameOk,
+                supportingText = { if (!usernameOk) Text("Start with a letter; use a-z, 0-9 and _") }
             )
             Spacer(Modifier.height(12.dp))
 

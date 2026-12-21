@@ -71,7 +71,7 @@ fun ProfileScreen(
         Avatar(name = name, imageFile = session?.profilePicture, size = 96.dp)
         Spacer(Modifier.height(12.dp))
         Text(name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        Text("@username", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        Text("@${session?.username.orEmpty()}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         if (bio.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(

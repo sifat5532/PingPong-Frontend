@@ -21,6 +21,27 @@ internal object ProfileApi {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** GET /profile/getUser/:userId */
+    @Throws(IOException::class)
+    fun getUser(userId: Int, accessToken: String): ApiResponse =
+        send(Request.Builder().url(AppConfig.BASE_URL + "/profile/getUser/$userId"), accessToken)
+
+    /** POST /profile/updateprofile */
+    @Throws(IOException::class)
+    fun updateProfile(json: JSONObject, accessToken: String): ApiResponse =
+        send(
+            Request.Builder()
+                .url(AppConfig.BASE_URL + "/profile/updateprofile")
+                .post(json.toString().toRequestBody("application/json".toMediaType())),
+            accessToken
+        )
+
+    private fun send(builder: Request.Builder, accessToken: String): ApiResponse =
+        client.newCall(builder.header("Authorization", "Bearer $accessToken").build()).execute().use {
+            val text = it.body?.string().orEmpty()
+            ApiResponse(it.code, try { JSONObject(text) } catch (e: JSONException) { null })
+        }
+
     /** POST /profile/uploadDP, multipart, field name "dp" (profile.router.js). */
     @Throws(IOException::class)
     fun uploadDp(jpegBytes: ByteArray, accessToken: String): ApiResponse {

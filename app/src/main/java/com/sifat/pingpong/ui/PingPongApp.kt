@@ -30,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,10 +41,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext                       // <-- ADD
+import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.chat.ConversationRepository
 import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.chat.StartConversationResult            // <-- ADD
 import com.sifat.pingpong.data.local.LocalMessageStore
+import com.sifat.pingpong.data.profile.UserProfileRepository
 import com.sifat.pingpong.notifications.MessageNotifications
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
@@ -55,6 +58,7 @@ import com.sifat.pingpong.ui.group.GroupInfoScreen
 import com.sifat.pingpong.ui.group.NewGroupScreen
 import com.sifat.pingpong.ui.profile.EditProfileScreen
 import com.sifat.pingpong.ui.profile.ProfileScreen
+import com.sifat.pingpong.ui.profile.UserProfileScreen
 import kotlinx.coroutines.launch
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -71,10 +75,18 @@ fun PingPongApp(
     var openChatId by rememberSaveable { mutableStateOf<Int?>(null) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    // Edit profile (temporary in-memory values; TODO(backend): load/save from the server)
     var showEditProfile by rememberSaveable { mutableStateOf(false) }
-    var profileName by rememberSaveable { mutableStateOf("Your Name") }
-    var profileBio by rememberSaveable { mutableStateOf("") }
+    var viewedUserId by rememberSaveable { mutableIntStateOf(0) }
+    val session by AuthRepository.session.collectAsState()
+    val myProfile by UserProfileRepository.me.collectAsState()
+    val profileName = session?.name.orEmpty()
+    val profileBio = myProfile?.takeIf { it.userId == session?.userId }?.bio.orEmpty()
+
+    // refresh my profile each time the Profile tab is opened
+    LaunchedEffect(session?.userId, selectedTab) {
+        val id = session?.userId
+        if (id != null && selectedTab == 2) UserProfileRepository.load(id)
+    }
 
     // ===== ADD FROM HERE =====
     // New chat (search users) + a real conversation opened from it
@@ -186,6 +198,7 @@ fun PingPongApp(
     BackHandler(enabled = showNewGroup) { showNewGroup = false }
     BackHandler(enabled = showGroupInfo) { showGroupInfo = false }
     BackHandler(enabled = showAddMembers) { showAddMembers = false }
+    BackHandler(enabled = viewedUserId != 0) { viewedUserId = 0 }
     // ===== ADD UNTIL HERE =====
 
     // FIX: this themed background sits behind the slide/fade transitions.
@@ -236,14 +249,10 @@ fun PingPongApp(
         ) {
             EditProfileScreen(
                 name = profileName,
-                username = "username",
+                username = session?.username.orEmpty(),
                 bio = profileBio,
                 onBack = { showEditProfile = false },
-                onSave = { newName, newBio ->
-                    profileName = newName
-                    profileBio = newBio
-                    showEditProfile = false
-                }
+                onSaved = { showEditProfile = false }
             )
         }
 
@@ -307,7 +316,8 @@ fun PingPongApp(
                 isGroup = realChatIsGroup,
                 isLeft = realChatLeft,
                 onAddMembers = { showAddMembers = true },
-                onGroupInfo = { showGroupInfo = true }
+                onGroupInfo = { showGroupInfo = true },
+                onViewProfile = { viewedUserId = it }
             )
         }
 
@@ -322,6 +332,7 @@ fun PingPongApp(
                 groupName = realChatName,
                 onBack = { showGroupInfo = false },
                 onAddMembers = { showAddMembers = true },
+                onViewProfile = { viewedUserId = it },
                 onGroupGone = {
                     showGroupInfo = false
                     showAddMembers = false
@@ -349,6 +360,17 @@ fun PingPongApp(
                     ).show()
                 }
             )
+        }
+
+        // Another user's profile, drawn above everything else
+        AnimatedVisibility(
+            visible = viewedUserId != 0,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            // remembered so the content doesn't change during the exit animation
+            val shownId = remember { viewedUserId }
+            UserProfileScreen(userId = shownId, onBack = { viewedUserId = 0 })
         }
         // ===== ADD UNTIL HERE =====
     }   // <- this closes the Box (already exists)

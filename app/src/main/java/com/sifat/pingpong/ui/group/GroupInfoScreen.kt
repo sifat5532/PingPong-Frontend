@@ -59,6 +59,7 @@ fun GroupInfoScreen(
     onBack: () -> Unit,
     onAddMembers: () -> Unit,
     onGroupGone: () -> Unit, // I left or deleted the group: close every screen of it
+    onViewProfile: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -242,6 +243,7 @@ fun GroupInfoScreen(
                     enabled = !busy,
                     onMakeAdmin = { confirm = Confirm.MakeAdmin(member) },
                     onRemove = { confirm = Confirm.Remove(member) },
+                    onClick = { onViewProfile(member.userId) },
                 )
             }
 
@@ -354,6 +356,7 @@ private fun MemberRow(
     enabled: Boolean,
     onMakeAdmin: () -> Unit,
     onRemove: () -> Unit,
+    onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     var menuOpen by remember { mutableStateOf(false) }
@@ -362,9 +365,9 @@ private fun MemberRow(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(name = name, imageFile = member.profilePic, size = 44.dp)
+        Avatar(name = name, imageFile = member.profilePic, size = 44.dp, modifier = Modifier.clickable(onClick = onClick))
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).clickable(onClick = onClick)) {
             Text(
                 if (isMe) "$name (You)" else name,
                 style = MaterialTheme.typography.titleMedium,

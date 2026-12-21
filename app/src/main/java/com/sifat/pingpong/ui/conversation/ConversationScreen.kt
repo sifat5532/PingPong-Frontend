@@ -75,6 +75,7 @@ import com.sifat.pingpong.data.image.AvatarKind
 import com.sifat.pingpong.data.local.AvatarInfo
 import com.sifat.pingpong.data.local.LocalChatStore
 import com.sifat.pingpong.data.local.LocalMessageStore
+import com.sifat.pingpong.data.profile.UserProfileRepository
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
 import com.sifat.pingpong.ui.model.Chat
@@ -99,6 +100,7 @@ fun ConversationScreen(
     onAddMembers: () -> Unit = {},
     onGroupInfo: () -> Unit = {},
     isLeft: Boolean = false, // true = I'm not in this group any more: read-only
+    onViewProfile: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isReal = peerName != null
@@ -303,7 +305,10 @@ fun ConversationScreen(
             isGroup = isGroup,
             onAddMembers = onAddMembers,
             onGroupInfo = onGroupInfo,
-            isLeft = isLeft
+            isLeft = isLeft,
+            onTitleClick = {
+                if (!isGroup) scope.launch { UserProfileRepository.peerOf(chatId)?.let(onViewProfile) }
+            }
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -968,6 +973,7 @@ private fun ConversationTopBar(
     onAddMembers: () -> Unit,
     onGroupInfo: () -> Unit,
     isLeft: Boolean,
+    onTitleClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val highlight = chat.isTyping || chat.isOnline
@@ -982,10 +988,11 @@ private fun ConversationTopBar(
                 imageFile = peerPic,
                 kind = if (isGroup) AvatarKind.GROUP else AvatarKind.PROFILE,
                 size = 42.dp,
-                isOnline = chat.isOnline
+                isOnline = chat.isOnline,
+                modifier = Modifier.clickable(onClick = onTitleClick)
             )
             Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable(onClick = onTitleClick)) {
                 Text(
                     chat.name,
                     style = MaterialTheme.typography.titleMedium,
