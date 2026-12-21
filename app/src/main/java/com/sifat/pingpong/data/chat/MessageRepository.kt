@@ -6,6 +6,7 @@ import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.crypto.CryptoManager
 import com.sifat.pingpong.data.local.LocalChatStore
 import com.sifat.pingpong.data.local.LocalMessageStore
+import com.sifat.pingpong.data.local.ReceiptWatermark
 import com.sifat.pingpong.data.ws.WebSocketManager
 import com.sifat.pingpong.data.ws.WsEvent
 import com.sifat.pingpong.data.ws.WsState
@@ -39,9 +40,12 @@ object MessageRepository {
     private const val TAG = "PingPongMessages"
     private const val EVENT_RECEIVE = "message:receive"
     private const val EVENT_DELIVERED = "message:delivered"
+    private const val EVENT_SEEN = "message:seen"
+    private const val EVENT_RECEIPTS_STATUS = "message:receipts_status"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    private val seenMutex = Mutex()
     private var appContext: Context? = null
     private var started = false
 
@@ -60,14 +64,79 @@ object MessageRepository {
                 }
             }
         }
+        // Whenever a conversation finishes opening on the server (initial open, reconnect, or
+        // return from background), send any pending seen watermark that wasn't acked yet.
+        scope.launch {
+            ConversationSession.serverOpenConversationId.collect { openId ->
+                if (openId != null && openId > 0) {
+                    flushPendingSeen(openId)
+                }
+            }
+        }
     }
 
-    /** Marks a conversation read locally and clears its notification. */
+    /**
+     * Called when a conversation screen opens. Does NOT mark messages as read/seen automatically —
+     * only messages actually visible on screen trigger `last_read_seq` and `message:seen`.
+     */
     suspend fun onConversationOpened(context: Context, conversationId: Int) {
-        LocalMessageStore.markConversationRead(conversationId)
-        MessageNotifications.clear(context, conversationId)
-        // Fetch any messages that may still be sitting in server pending queue
         syncPendingMessages(context, conversationId)
+        flushPendingSeen(conversationId)
+    }
+
+    /**
+     * Called by ConversationScreen whenever an incoming message with [seqNum] becomes actually
+     * visible in the viewport while the app is in the foreground.
+     *
+     * Advances local `last_read_seq` and sends `message:seen` to the server. Only marks
+     * `last_seen_sent_seq` after the server acknowledges `{ seen: true }`.
+     */
+    suspend fun reportMessageSeen(
+        conversationId: Int,
+        msgSenderId: Int,
+        eventId: String,
+        seqNum: Long,
+    ) = seenMutex.withLock {
+        if (seqNum <= 0L) return@withLock
+        if (!ConversationSession.isOpenInForeground(conversationId)) return@withLock
+
+        val (_, lastSeenSent) = LocalMessageStore.readAndSeenSeqs(conversationId)
+        if (seqNum <= lastSeenSent) return@withLock
+
+        // Record that the user actually saw this message locally
+        LocalMessageStore.markReadUpTo(conversationId, seqNum)
+
+        // Clear notification once caught up with all unread messages
+        val ctx = appContext
+        if (ctx != null && LocalMessageStore.unreadCount(conversationId) == 0) {
+            MessageNotifications.clear(ctx, conversationId)
+        }
+
+        // Only send message:seen when this conversation is confirmed open on the active WS
+        if (ConversationSession.serverOpenConversationId.value != conversationId) return@withLock
+
+        val response = WebSocketManager.request(
+            EVENT_SEEN,
+            JSONObject()
+                .put("msg_sender_id", msgSenderId)
+                .put("event_id", eventId)
+                .put("conversation_id", conversationId)
+                .put("last_seq_num", seqNum)
+        )
+        if (response.success && response.data?.optBoolean("seen", false) == true) {
+            LocalMessageStore.markSeenSent(conversationId, seqNum)
+        }
+    }
+
+    /** Re-sends `message:seen` if local `last_read_seq > last_seen_sent_seq` (e.g. after reconnect). */
+    suspend fun flushPendingSeen(conversationId: Int) {
+        if (!ConversationSession.isOpenInForeground(conversationId)) return
+        if (ConversationSession.serverOpenConversationId.value != conversationId) return
+        val (lastRead, lastSeenSent) = LocalMessageStore.readAndSeenSeqs(conversationId)
+        if (lastRead <= lastSeenSent) return
+        val target = LocalMessageStore.latestIncomingUpTo(conversationId, lastRead) ?: return
+        if (target.seq <= lastSeenSent) return
+        reportMessageSeen(conversationId, target.senderId, target.eventId, target.seq)
     }
 
     // ---------------------------------------------------------------------------------------
@@ -319,6 +388,39 @@ object MessageRepository {
                         LocalMessageStore.updateLastDeliveredSeq(conversationId, userId, seqNum)
                     }
                 }
+                EVENT_SEEN -> {
+                    val conversationId = data.optInt("conversation_id", -1)
+                    val userId = data.optInt("user_id", -1)
+                    val lastSeqNum = data.optLong("last_seq_num", -1L)
+                    val handled = if (conversationId > 0 && userId > 0 && lastSeqNum > 0L) {
+                        LocalMessageStore.updateLastSeenSeq(conversationId, userId, lastSeqNum)
+                        true
+                    } else false
+                    if (handled && event.ackId != null) {
+                        WebSocketManager.ack(event.ackId)
+                    }
+                }
+                EVENT_RECEIPTS_STATUS -> {
+                    val arr = data.optJSONArray("receipts") ?: return
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val r = arr.optJSONObject(i) ?: continue
+                            val convId = r.optInt("conversation_id", -1)
+                            val userId = r.optInt("user_id", -1)
+                            if (convId > 0 && userId > 0) {
+                                add(
+                                    ReceiptWatermark(
+                                        conversationId = convId,
+                                        userId = userId,
+                                        lastDeliveredSeq = r.optLong("last_delivered_msg_seq_num", 0L),
+                                        lastSeenSeq = r.optLong("last_seen_msg_seq_num", 0L),
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    LocalMessageStore.applyReceiptsStatus(list)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error handling WS event ${event.event}", e)
@@ -440,7 +542,7 @@ object MessageRepository {
                     replyPreview = payload.replyPreview,
                     isForwarded = payload.isForwarded,
                     sentAt = payload.sentAt,
-                    markRead = isOpen,
+                    markRead = false, // true seen: only marked when actually visible in viewport
                 )
                 ProcessOutcome(ackable = true, shouldNotify = inserted && isFromOther && !isOpen)
             }

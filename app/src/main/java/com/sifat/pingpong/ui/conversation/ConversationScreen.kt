@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Videocam
@@ -79,6 +80,7 @@ import com.sifat.pingpong.ui.components.MessageTicks
 import com.sifat.pingpong.ui.model.Chat
 import com.sifat.pingpong.ui.model.DummyData
 import com.sifat.pingpong.ui.model.Message
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -115,13 +117,20 @@ fun ConversationScreen(
 
     // ---- real messages from SQLite (reactive) ----
     var realMessages by remember(chatId) { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var initialScrollDone by remember(chatId) { mutableStateOf(false) }
+    var lastMessageCount by remember(chatId) { mutableIntStateOf(0) }
+    var unreadBelowCount by remember(chatId) { mutableIntStateOf(0) }
+    val latestMessages by rememberUpdatedState(realMessages)
+
     LaunchedEffect(chatId, isReal, myUserId) {
         if (!isReal || myUserId <= 0) return@LaunchedEffect
         realMessages = LocalMessageStore.loadMessages(chatId, myUserId)
+        unreadBelowCount = LocalMessageStore.unreadCount(chatId)
         MessageRepository.onConversationOpened(context, chatId)
         LocalMessageStore.changes.collect { changedId ->
             if (changedId == chatId) {
                 realMessages = LocalMessageStore.loadMessages(chatId, myUserId)
+                unreadBelowCount = LocalMessageStore.unreadCount(chatId)
             }
         }
     }
@@ -151,6 +160,8 @@ fun ConversationScreen(
     // ---- live status: online / last seen (open response + presence:update) and typing ----
     val presence by ConversationSession.presence.collectAsState()
     val typingMap by ConversationSession.typing.collectAsState()
+    val isForeground by ConversationSession.isForeground.collectAsState()
+    val serverOpenId by ConversationSession.serverOpenConversationId.collectAsState()
     val peerTyping = isReal && !typingMap[chatId].isNullOrEmpty()
     val typerIds: Set<Int> = if (isReal) typingMap[chatId].orEmpty() else emptySet()
     var typerProfiles by remember { mutableStateOf<Map<Int, AvatarInfo>>(emptyMap()) }
@@ -186,11 +197,68 @@ fun ConversationScreen(
         if (isReal && !isLeft) ConversationSession.setComposing(chatId, hasText)
     }
 
-    // Auto-scroll to bottom on new message or typing change
-    val itemCount = if (isReal) realMessages.size else dummyMessages.size
-    LaunchedEffect(itemCount, liveChat.isTyping) {
-        val target = (itemCount + if (liveChat.isTyping) 1 else 0).coerceAtLeast(0)
-        if (target > 0) listState.animateScrollToItem(target - 1)
+    // ---- smart scroll: land on first unread on open; only auto-scroll if at bottom or I sent it ----
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf true
+            lastVisible >= info.totalItemsCount - 2
+        }
+    }
+
+    LaunchedEffect(isReal, realMessages.size, liveChat.isTyping) {
+        if (!isReal) {
+            val target = dummyMessages.size + if (liveChat.isTyping) 1 else 0
+            if (target > 0) listState.animateScrollToItem(target - 1)
+            return@LaunchedEffect
+        }
+        if (realMessages.isEmpty()) return@LaunchedEffect
+        if (!initialScrollDone) {
+            val (lastReadSeq, _) = LocalMessageStore.readAndSeenSeqs(chatId)
+            val firstUnreadIdx = realMessages.indexOfFirst {
+                !it.isMine && it.seq != null && it.seq > lastReadSeq
+            }
+            val targetIdx = if (firstUnreadIdx >= 0) firstUnreadIdx else realMessages.lastIndex
+            listState.scrollToItem(targetIdx)
+            initialScrollDone = true
+            lastMessageCount = realMessages.size
+            return@LaunchedEffect
+        }
+        val added = realMessages.size > lastMessageCount
+        val lastIsMine = realMessages.lastOrNull()?.isMine == true
+        lastMessageCount = realMessages.size
+        if (added && (lastIsMine || isNearBottom)) {
+            val target = realMessages.size + if (liveChat.isTyping) 1 else 0
+            if (target > 0) listState.animateScrollToItem(target - 1)
+        }
+    }
+
+    // ---- TRUE SEEN: only mark incoming messages actually visible in viewport while foregrounded ----
+    LaunchedEffect(chatId, isReal, isLeft, isForeground, serverOpenId, initialScrollDone) {
+        if (!isReal || isLeft || !isForeground || !initialScrollDone) return@LaunchedEffect
+        // First ensure any previously read-but-unacked seen watermark is flushed when convo opens
+        if (serverOpenId == chatId) {
+            MessageRepository.flushPendingSeen(chatId)
+        }
+        snapshotFlow {
+            val msgs = latestMessages
+            if (msgs.isEmpty()) return@snapshotFlow null
+            val byKey = msgs.associateBy { it.eventId }
+            listState.layoutInfo.visibleItemsInfo
+                .mapNotNull { item -> (item.key as? String)?.let { byKey[it] } }
+                .filter { !it.isMine && it.seq != null }
+                .maxByOrNull { it.seq!! }
+        }
+            .distinctUntilChanged { a, b -> a?.seq == b?.seq && a?.eventId == b?.eventId }
+            .collect { highestVisible ->
+                val seq = highestVisible?.seq ?: return@collect
+                MessageRepository.reportMessageSeen(
+                    conversationId = chatId,
+                    msgSenderId = highestVisible.senderId,
+                    eventId = highestVisible.eventId,
+                    seqNum = seq,
+                )
+            }
     }
 
     val sendAction: () -> Unit = {
@@ -238,76 +306,121 @@ fun ConversationScreen(
             isLeft = isLeft
         )
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (!isReal) {
-                item(key = "date") { DateChip("Today") }
-                itemsIndexed(dummyMessages, key = { _, m -> m.id }) { _, m ->
-                    DummyMessageBubble(m, Modifier.animateItem())
-                }
-            } else {
-                if (realMessages.isEmpty()) {
-                    item(key = "empty") {
-                        Box(
-                            Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "No messages yet. Say hi!",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!isReal) {
+                    item(key = "date") { DateChip("Today") }
+                    itemsIndexed(dummyMessages, key = { _, m -> m.id }) { _, m ->
+                        DummyMessageBubble(m, Modifier.animateItem())
+                    }
+                } else {
+                    if (realMessages.isEmpty()) {
+                        item(key = "empty") {
+                            Box(
+                                Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "No messages yet. Say hi!",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    itemsIndexed(
+                        realMessages,
+                        key = { _, m -> m.eventId }
+                    ) { index, message ->
+                        val prev = realMessages.getOrNull(index - 1)
+                        val showDate = prev == null || !isSameDay(prev.sentAt, message.sentAt)
+                        Column(Modifier.animateItem()) {
+                            if (showDate) {
+                                DateChip(dateSeparatorLabel(message.sentAt))
+                            }
+                            SwipeToReplyWrapper(
+                                enabled = !isLeft && !message.isDeleted,
+                                onSwipeReply = {
+                                    editingMessage = null
+                                    replyingTo = message
+                                }
+                            ) {
+                                RealMessageBubble(
+                                    message = message,
+                                    isGroup = isGroup,
+                                    onLongClick = { selectedMessage = message },
+                                    onReactionClick = { emoji ->
+                                        if (!isLeft && !message.isDeleted) {
+                                            scope.launch {
+                                                MessageRepository.sendReaction(chatId, message.eventId, emoji)
+                                            }
+                                        }
+                                    },
+                                    onRetryClick = {
+                                        scope.launch {
+                                            val res = MessageRepository.retryMessage(chatId, message.eventId)
+                                            if (res is SendMessageResult.Failure) {
+                                                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
-                itemsIndexed(
-                    realMessages,
-                    key = { _, m -> m.eventId }
-                ) { index, message ->
-                    val prev = realMessages.getOrNull(index - 1)
-                    val showDate = prev == null || !isSameDay(prev.sentAt, message.sentAt)
-                    Column(Modifier.animateItem()) {
-                        if (showDate) {
-                            DateChip(dateSeparatorLabel(message.sentAt))
-                        }
-                        SwipeToReplyWrapper(
-                            enabled = !isLeft && !message.isDeleted,
-                            onSwipeReply = {
-                                editingMessage = null
-                                replyingTo = message
-                            }
-                        ) {
-                            RealMessageBubble(
-                                message = message,
-                                isGroup = isGroup,
-                                onLongClick = { selectedMessage = message },
-                                onReactionClick = { emoji ->
-                                    if (!isLeft && !message.isDeleted) {
-                                        scope.launch {
-                                            MessageRepository.sendReaction(chatId, message.eventId, emoji)
-                                        }
-                                    }
-                                },
-                                onRetryClick = {
-                                    scope.launch {
-                                        val res = MessageRepository.retryMessage(chatId, message.eventId)
-                                        if (res is SendMessageResult.Failure) {
-                                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
-                            )
-                        }
+                if (liveChat.isTyping) {
+                    item(key = "typing") {
+                        TypingBubble(typers = typers, modifier = Modifier.animateItem())
                     }
                 }
             }
-            if (liveChat.isTyping) {
-                item(key = "typing") {
-                    TypingBubble(typers = typers, modifier = Modifier.animateItem())
+
+            // Floating scroll-to-bottom button (with unread badge when scrolled up)
+            if (isReal && !isNearBottom && realMessages.isNotEmpty()) {
+                val cs = MaterialTheme.colorScheme
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp)
+                ) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                val target = realMessages.size + if (liveChat.isTyping) 1 else 0
+                                if (target > 0) listState.animateScrollToItem(target - 1)
+                            }
+                        },
+                        shape = CircleShape,
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurface
+                    ) {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Scroll to latest")
+                    }
+                    if (unreadBelowCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-4).dp)
+                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                unreadBelowCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }

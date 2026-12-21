@@ -367,7 +367,7 @@ object LocalMessageStore {
                     "messages", null, values, SQLiteDatabase.CONFLICT_IGNORE
                 )
                 bumpConversationLastSeq(db, conversationId, seqNum)
-                if (markRead || isOutgoing) {
+                if (isOutgoing) {
                     bumpConversationLastReadSeq(db, conversationId, seqNum)
                 }
                 db.setTransactionSuccessful()
@@ -398,7 +398,6 @@ object LocalMessageStore {
             val messageId = findLocalMessageId(db, conversationId, targetEventId) ?: return@synchronized false
             if (reactionSeq != null) {
                 bumpConversationLastSeq(db, conversationId, reactionSeq)
-                bumpConversationLastReadSeq(db, conversationId, reactionSeq)
                 val existingSeq = db.rawQuery(
                     "SELECT reaction_seq FROM message_reactions WHERE message_id = ? AND reactor_id = ?",
                     arrayOf(messageId.toString(), reactorId.toString())
@@ -445,7 +444,6 @@ object LocalMessageStore {
             val db = LocalDatabase.database()
             if (editSeq != null) {
                 bumpConversationLastSeq(db, conversationId, editSeq)
-                bumpConversationLastReadSeq(db, conversationId, editSeq)
             }
             val target = db.rawQuery(
                 """
@@ -498,7 +496,6 @@ object LocalMessageStore {
             val db = LocalDatabase.database()
             if (deleteSeq != null) {
                 bumpConversationLastSeq(db, conversationId, deleteSeq)
-                bumpConversationLastReadSeq(db, conversationId, deleteSeq)
             }
             val row = db.rawQuery(
                 "SELECT message_id, sender_id FROM messages WHERE conversation_id = ? AND event_id = ? LIMIT 1",
@@ -548,6 +545,166 @@ object LocalMessageStore {
                 )
             }
             emitChange(conversationId)
+        }
+    }
+
+    /** Updates both last_delivered_seq and last_seen_seq for [userId] (seen implies delivered). */
+    suspend fun updateLastSeenSeq(conversationId: Int, userId: Int, seqNum: Long) {
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().execSQL(
+                    "UPDATE conversation_members " +
+                            "SET last_seen_seq = MAX(last_seen_seq, ?), " +
+                            "    last_delivered_seq = MAX(last_delivered_seq, ?) " +
+                            "WHERE conversation_id = ? AND user_id = ?",
+                    arrayOf<Any>(seqNum, seqNum, conversationId, userId)
+                )
+            }
+            emitChange(conversationId)
+        }
+    }
+
+    /** Bulk update from `message:receipts_status` received on WebSocket connect. */
+    suspend fun applyReceiptsStatus(receipts: List<ReceiptWatermark>) {
+        if (receipts.isEmpty()) return
+        val touched = mutableSetOf<Int>()
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                db.beginTransaction()
+                try {
+                    for (r in receipts) {
+                        val effectiveDelivered = maxOf(r.lastDeliveredSeq, r.lastSeenSeq)
+                        db.execSQL(
+                            "UPDATE conversation_members " +
+                                    "SET last_delivered_seq = MAX(last_delivered_seq, ?), " +
+                                    "    last_seen_seq = MAX(last_seen_seq, ?) " +
+                                    "WHERE conversation_id = ? AND user_id = ?",
+                            arrayOf<Any>(effectiveDelivered, r.lastSeenSeq, r.conversationId, r.userId)
+                        )
+                        touched.add(r.conversationId)
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+        }
+        touched.forEach { emitChange(it) }
+    }
+
+    /** Returns `(last_read_seq, last_seen_sent_seq)` for [conversationId]. */
+    suspend fun readAndSeenSeqs(conversationId: Int): Pair<Long, Long> =
+        withContext(Dispatchers.IO) {
+            try {
+                synchronized(LocalDatabase) {
+                    LocalDatabase.database().rawQuery(
+                        "SELECT last_read_seq, last_seen_sent_seq FROM conversations WHERE conversation_id = ?",
+                        arrayOf(conversationId.toString())
+                    ).use { c ->
+                        if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else 0L to 0L
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't read last_read_seq/last_seen_sent_seq", e)
+                0L to 0L
+            }
+        }
+
+    /** Advances `last_read_seq` locally up to [seqNum] (only moves forward). */
+    suspend fun markReadUpTo(conversationId: Int, seqNum: Long): Boolean {
+        if (seqNum <= 0L) return false
+        val changed = withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                val db = LocalDatabase.database()
+                val prev = db.rawQuery(
+                    "SELECT last_read_seq FROM conversations WHERE conversation_id = ?",
+                    arrayOf(conversationId.toString())
+                ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                if (seqNum <= prev) false
+                else {
+                    db.execSQL(
+                        "UPDATE conversations SET last_read_seq = MAX(last_read_seq, ?) " +
+                                "WHERE conversation_id = ?",
+                        arrayOf<Any>(seqNum, conversationId)
+                    )
+                    true
+                }
+            }
+        }
+        if (changed) emitChange(conversationId)
+        return changed
+    }
+
+    /** Records that the server acked `message:seen` up to [seqNum]. Also bumps `last_read_seq`. */
+    suspend fun markSeenSent(conversationId: Int, seqNum: Long) {
+        if (seqNum <= 0L) return
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().execSQL(
+                    "UPDATE conversations " +
+                            "SET last_seen_sent_seq = MAX(last_seen_sent_seq, ?), " +
+                            "    last_read_seq = MAX(last_read_seq, ?) " +
+                            "WHERE conversation_id = ?",
+                    arrayOf<Any>(seqNum, seqNum, conversationId)
+                )
+            }
+        }
+        emitChange(conversationId)
+    }
+
+    /** Highest incoming message with `seq <= upToSeq` (used to resend `message:seen` after reconnect). */
+    suspend fun latestIncomingUpTo(conversationId: Int, upToSeq: Long): IncomingSeenTarget? =
+        withContext(Dispatchers.IO) {
+            try {
+                synchronized(LocalDatabase) {
+                    LocalDatabase.database().rawQuery(
+                        """
+                        SELECT sender_id, event_id, conversation_seq
+                          FROM messages
+                         WHERE conversation_id = ?
+                           AND is_outgoing = 0
+                           AND conversation_seq IS NOT NULL
+                           AND conversation_seq <= ?
+                         ORDER BY conversation_seq DESC
+                         LIMIT 1
+                        """.trimIndent(),
+                        arrayOf(conversationId.toString(), upToSeq.toString())
+                    ).use { c ->
+                        if (!c.moveToFirst()) null
+                        else IncomingSeenTarget(
+                            senderId = c.getInt(0),
+                            eventId = c.getString(1),
+                            seq = c.getLong(2),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Couldn't load latest incoming target", e)
+                null
+            }
+        }
+
+    /** Count of incoming visible messages with `conversation_seq > last_read_seq`. */
+    suspend fun unreadCount(conversationId: Int): Int = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().rawQuery(
+                    """
+                    SELECT COUNT(*)
+                      FROM messages m
+                      JOIN conversations c ON c.conversation_id = m.conversation_id
+                     WHERE m.conversation_id = ?
+                       AND m.is_outgoing = 0
+                       AND m.conversation_seq > c.last_read_seq
+                       AND m.hidden_at IS NULL
+                       AND m.deleted_at IS NULL
+                    """.trimIndent(),
+                    arrayOf(conversationId.toString())
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }
+        } catch (_: Exception) {
+            0
         }
     }
 
@@ -762,4 +919,17 @@ data class StoredMessageRef(
     val isForwarded: Boolean,
     val sentAt: Long,
     val isDeleted: Boolean,
+)
+
+data class ReceiptWatermark(
+    val conversationId: Int,
+    val userId: Int,
+    val lastDeliveredSeq: Long,
+    val lastSeenSeq: Long,
+)
+
+data class IncomingSeenTarget(
+    val senderId: Int,
+    val eventId: String,
+    val seq: Long,
 )

@@ -53,6 +53,14 @@ object ConversationSession {
 
     private var started = false
 
+    private val _isForeground = MutableStateFlow(false)
+    /** True while the app is visible in the foreground (onStart..onStop). */
+    val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
+
+    private val _serverOpenConversationId = MutableStateFlow<Int?>(null)
+    /** The conversation_id currently confirmed open on this WebSocket connection (null = none). */
+    val serverOpenConversationId: StateFlow<Int?> = _serverOpenConversationId.asStateFlow()
+
     private val _presence = MutableStateFlow<PeerPresence?>(null)
     /** Active status of the peer of the currently opened direct conversation. */
     val presence: StateFlow<PeerPresence?> = _presence.asStateFlow()
@@ -77,6 +85,7 @@ object ConversationSession {
                 mutex.withLock {
                     // a new connection never has anything open or typing, an old one is gone
                     serverOpenId = null
+                    _serverOpenConversationId.value = null
                     typingSent = false
                     if (state == WsState.CONNECTED) reconcileLocked()
                     else _typing.value = emptyMap() // we may have missed the "end", don't show stale "typing…"
@@ -88,12 +97,14 @@ object ConversationSession {
     /** MainActivity.onStart: the app is visible again -> open the conversation that is still showing. */
     fun onAppForeground() {
         foreground = true
+        _isForeground.value = true
         kick()
     }
 
     /** MainActivity.onStop: Home / recents / screen off -> typing end + exit right now. */
     fun onAppBackground() {
         foreground = false
+        _isForeground.value = false
         kick()
     }
 
@@ -145,6 +156,7 @@ object ConversationSession {
             if (prevServerOpen != null) {
                 exitOnServer(prevServerOpen)
                 serverOpenId = null
+                _serverOpenConversationId.value = null
             }
             val openError = openOnServer(conversationId)
             if (openError != null) {
@@ -156,6 +168,7 @@ object ConversationSession {
             // Exit temp chat and restore whatever the UI actually wants open
             exitOnServer(conversationId)
             serverOpenId = null
+            _serverOpenConversationId.value = null
             typingSent = false
             reconcileLocked()
             outcome
@@ -202,6 +215,7 @@ object ConversationSession {
     private suspend fun reconcileLocked(): String? {
         if (WebSocketManager.state.value != WsState.CONNECTED) {
             serverOpenId = null
+            _serverOpenConversationId.value = null
             typingSent = false
             return "Not connected"
         }
@@ -220,6 +234,7 @@ object ConversationSession {
         if (serverOpenId != target) {
             serverOpenId?.let { exitOnServer(it) }
             serverOpenId = null
+            _serverOpenConversationId.value = null
             typingSent = false
             if (target != null) error = openOnServer(target)
         }
@@ -253,6 +268,7 @@ object ConversationSession {
             return data.optString("message").takeIf { it.isNotBlank() } ?: "Couldn't open the conversation."
         }
         serverOpenId = id
+        _serverOpenConversationId.value = id
         _presence.value = parsePresence(data.optJSONObject("presence")) // null for groups
         return null
     }
