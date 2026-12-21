@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sifat.pingpong.data.image.AvatarKind
 import com.sifat.pingpong.data.image.AvatarLoader
 import com.sifat.pingpong.ui.theme.OnlineGreen
 
@@ -47,6 +48,7 @@ fun Avatar(
     size: Dp = 52.dp,
     isOnline: Boolean = false,
     imageFile: String? = null,
+    kind: AvatarKind = AvatarKind.PROFILE,
 ) {
     val initials = name.split(" ")
         .filter { it.isNotBlank() }
@@ -56,10 +58,11 @@ fun Avatar(
 
     // starts with the cached picture (no flicker in lists), otherwise downloads it
     val photo: Bitmap? by produceState<Bitmap?>(
-        initialValue = AvatarLoader.cached(imageFile),
-        key1 = imageFile
+        initialValue = AvatarLoader.cached(imageFile, kind),
+        key1 = imageFile,
+        key2 = kind
     ) {
-        value = if (imageFile.isNullOrBlank()) null else AvatarLoader.load(imageFile)
+        value = if (imageFile.isNullOrBlank()) null else AvatarLoader.load(imageFile, kind)
     }
 
     Box(modifier.size(size)) {

@@ -61,6 +61,13 @@ object GroupEvents {
                 _removed.tryEmit(GroupRemoval(conversationId, "deleted"))
                 true
             }
+            "group:picture_changed" -> {
+                val url = data.optString("picture_url")
+                if (url.isNotBlank()) {
+                    LocalChatStore.setGroupPicture(conversationId, url)
+                    true
+                } else false
+            }
             else -> false // not ours: don't ack what nobody stored
         }
         if (handled && event.ackId != null) WebSocketManager.ack(event.ackId)

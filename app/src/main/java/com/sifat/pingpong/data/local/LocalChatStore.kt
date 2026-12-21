@@ -381,6 +381,7 @@ object LocalChatStore {
         name: String,
         createdBy: Int?,
         members: List<GroupMember>,
+        pictureUrl: String? = null,
     ) {
         withContext(Dispatchers.IO) {
             synchronized(LocalDatabase) {
@@ -401,8 +402,8 @@ object LocalChatStore {
                         "conversations", null, conversationValues, SQLiteDatabase.CONFLICT_IGNORE
                     )
                     db.execSQL(
-                        "UPDATE conversations SET name = ?, left_at = NULL WHERE conversation_id = ?",
-                        arrayOf<Any>(name, conversationId)
+                        "UPDATE conversations SET name = ?, picture_url = ?, left_at = NULL WHERE conversation_id = ?",
+                        arrayOf<Any?>(name, pictureUrl, conversationId)
                     )
 
                     // everybody is "left" first, then the people the server listed are brought back
@@ -508,6 +509,24 @@ object LocalChatStore {
     /** The group was deleted for everyone: members, messages, reactions... go with it (ON DELETE CASCADE). */
     suspend fun deleteConversation(conversationId: Int) =
         runSql("DELETE FROM conversations WHERE conversation_id = ?", conversationId)
+
+    /** Group photo file name (with ?v=...) of a group, null = none. */
+    suspend fun loadGroupPicture(conversationId: Int): String? = withContext(Dispatchers.IO) {
+        try {
+            synchronized(LocalDatabase) {
+                LocalDatabase.database().rawQuery(
+                    "SELECT picture_url FROM conversations WHERE conversation_id = ?",
+                    arrayOf(conversationId.toString())
+                ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't read the group picture", e)
+            null
+        }
+    }
+
+    suspend fun setGroupPicture(conversationId: Int, pictureUrl: String) =
+        runSql("UPDATE conversations SET picture_url = ? WHERE conversation_id = ?", pictureUrl, conversationId)
 
     private suspend fun runSql(sql: String, vararg args: Any) {
         withContext(Dispatchers.IO) {
@@ -779,8 +798,9 @@ private fun readPending(db: SQLiteDatabase): MutableSet<Int> =
                            v.unread_count,           -- 8
                            v.muted_until,            -- 9
                             v.is_pinned,              -- 10
-                            u.profile_pic,            -- 11 (dp file name)
-                            v.left_at                 -- 12 (set = I left / was removed)
+u.profile_pic,            -- 11 (dp file name)
+                             v.left_at,                -- 12 (set = I left / was removed)
+                             v.picture_url             -- 13 (group photo)
                        FROM v_chat_list v
                        LEFT JOIN users u ON u.user_id = v.peer_user_id
                       WHERE v.is_archived = 0
@@ -807,7 +827,7 @@ private fun readPending(db: SQLiteDatabase): MutableSet<Int> =
                                 unreadCount = c.getInt(8),
                                 isMuted = !c.isNull(9) && c.getLong(9) > now,
                                 isPinned = c.getInt(10) == 1,
-                                profilePic = c.getString(11),
+                                profilePic = if (isGroup) c.getString(13) else c.getString(11),
                                 isGroup = isGroup,                 // <-- ADD
                                 hasLeft = !c.isNull(12),
                                 // TODO: lastMessageStatus (ticks) comes from the v_message_status view

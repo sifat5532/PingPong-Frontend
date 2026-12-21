@@ -144,11 +144,13 @@ object GroupRepository {
                 }
             }
             val createdBy = if (group.isNull("created_by")) null else group.getInt("created_by")
+            val pictureUrl = if (group.isNull("picture_url")) null else group.getString("picture_url")
             LocalChatStore.saveGroupSnapshot(
                 conversationId = conversationId,
                 name = group.getString("name"),
                 createdBy = createdBy,
                 members = members,
+                pictureUrl = pictureUrl,
             )
             GroupActionResult.Success
         } catch (e: Exception) {

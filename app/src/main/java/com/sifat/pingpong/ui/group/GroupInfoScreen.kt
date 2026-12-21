@@ -27,6 +27,15 @@ import com.sifat.pingpong.data.chat.GroupActionResult
 import com.sifat.pingpong.data.chat.GroupMember
 import com.sifat.pingpong.data.chat.GroupRepository
 import com.sifat.pingpong.data.local.LocalChatStore
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.ui.platform.LocalContext
+import com.sifat.pingpong.data.image.AvatarKind
+import com.sifat.pingpong.data.profile.DpResult
+import com.sifat.pingpong.data.profile.ProfileRepository
 import com.sifat.pingpong.ui.auth.MessageBanner
 import com.sifat.pingpong.ui.components.Avatar
 import kotlinx.coroutines.launch
@@ -62,10 +71,34 @@ fun GroupInfoScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
 
+    val context = LocalContext.current
+    var groupPic by remember { mutableStateOf<String?>(null) }
+    var uploadingPic by remember { mutableStateOf(false) }
+
+    // Any member can change the photo. Picking one uploads it right away.
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null && !uploadingPic) {
+            error = null
+            uploadingPic = true
+            scope.launch {
+                when (val result = ProfileRepository.uploadGroupPicture(context, conversationId, uri)) {
+                    is DpResult.Success ->
+                        Toast.makeText(context, "Group photo updated", Toast.LENGTH_SHORT).show()
+                    is DpResult.Failure -> error = result.message
+                }
+                uploadingPic = false
+            }
+        }
+    }
+
     // local database -> screen (reloads on every change)
     LaunchedEffect(conversationId) {
         members = LocalChatStore.loadGroupMembers(conversationId)
-        LocalChatStore.changes.collect { members = LocalChatStore.loadGroupMembers(conversationId) }
+        groupPic = LocalChatStore.loadGroupPicture(conversationId)
+        LocalChatStore.changes.collect {
+            members = LocalChatStore.loadGroupMembers(conversationId)
+            groupPic = LocalChatStore.loadGroupPicture(conversationId)
+        }
     }
     // server -> local database (its result shows up through the effect above)
     LaunchedEffect(conversationId) { GroupRepository.refreshGroup(conversationId) }
@@ -124,7 +157,46 @@ fun GroupInfoScreen(
                     Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Avatar(name = groupName, size = 96.dp)
+                    Box(
+                        Modifier.clickable(enabled = !uploadingPic && !busy) {
+                            pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    ) {
+                        Avatar(name = groupName, imageFile = groupPic, kind = AvatarKind.GROUP, size = 96.dp)
+                        if (uploadingPic) {
+                            Box(
+                                Modifier
+                                    .size(96.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(30.dp),
+                                    strokeWidth = 3.dp,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(cs.background)
+                                .padding(3.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.CameraAlt,
+                                contentDescription = "Change group photo",
+                                tint = cs.onPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text(
                         groupName,

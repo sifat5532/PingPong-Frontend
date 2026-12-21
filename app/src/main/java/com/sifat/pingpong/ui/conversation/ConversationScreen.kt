@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.data.local.AvatarInfo
+import com.sifat.pingpong.data.image.AvatarKind
 import com.sifat.pingpong.data.local.LocalChatStore
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
@@ -76,6 +77,15 @@ fun ConversationScreen(
     }
     var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    // group photo: read from the local database, so a change made by another member shows up live
+    var groupPic by remember(chatId) { mutableStateOf(if (isGroup) peerPic else null) }
+    LaunchedEffect(chatId, isGroup) {
+        if (isGroup) {
+            groupPic = LocalChatStore.loadGroupPicture(chatId)
+            LocalChatStore.changes.collect { groupPic = LocalChatStore.loadGroupPicture(chatId) }
+        }
+    }
 
     // ---- live status: online / last seen (open response + presence:update) and typing ----
     val presence by ConversationSession.presence.collectAsState()
@@ -141,7 +151,7 @@ fun ConversationScreen(
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ConversationTopBar(
-            chat = liveChat, status = status, peerPic = peerPic, onBack = onBack,
+            chat = liveChat, status = status, peerPic = if (isGroup) groupPic else peerPic, onBack = onBack,
             isGroup = isGroup, onAddMembers = onAddMembers, onGroupInfo = onGroupInfo, isLeft = isLeft
         )
 
@@ -198,7 +208,13 @@ private fun ConversationTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            Avatar(name = chat.name, imageFile = peerPic, size = 42.dp, isOnline = chat.isOnline)
+            Avatar(
+                name = chat.name,
+                imageFile = peerPic,
+                kind = if (isGroup) AvatarKind.GROUP else AvatarKind.PROFILE,
+                size = 42.dp,
+                isOnline = chat.isOnline
+            )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(

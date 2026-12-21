@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.chat.ConversationSession             // <-- ADD
 import com.sifat.pingpong.data.local.LocalChatStore             // <-- ADD
+import com.sifat.pingpong.data.image.AvatarKind
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
 import com.sifat.pingpong.ui.model.Chat
@@ -113,7 +114,12 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit, modifier: Modifier = Modifi
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(name = chat.name, isOnline = chat.isOnline, imageFile = chat.profilePic)
+        Avatar(
+            name = chat.name,
+            isOnline = chat.isOnline,
+            imageFile = chat.profilePic,
+            kind = if (chat.isGroup) AvatarKind.GROUP else AvatarKind.PROFILE
+        )
         Spacer(Modifier.width(12.dp))
 
         Column(Modifier.weight(1f)) {

@@ -45,4 +45,29 @@ internal object ProfileApi {
             return ApiResponse(response.code, json)
         }
     }
+
+    /** POST /groups/:conversationId/picture, multipart, field name "pic" (group.routes.js). */
+    @Throws(IOException::class)
+    fun uploadGroupPicture(conversationId: Int, jpegBytes: ByteArray, accessToken: String): ApiResponse {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("pic", "group.jpg", jpegBytes.toRequestBody("image/jpeg".toMediaType()))
+            .build()
+        val request = Request.Builder()
+            .url(AppConfig.BASE_URL + "/groups/$conversationId/picture")
+            .header("Authorization", "Bearer $accessToken")
+            .header("Accept", "application/json")
+            .post(body)
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val json = try {
+                JSONObject(text)
+            } catch (e: JSONException) {
+                null
+            }
+            return ApiResponse(response.code, json)
+        }
+    }
 }

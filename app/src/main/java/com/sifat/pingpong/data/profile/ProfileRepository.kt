@@ -8,6 +8,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
 import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.local.LocalChatStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,6 +67,45 @@ object ProfileRepository {
 
         AuthRepository.updateProfilePicture(fileName)
         return DpResult.Success(fileName)
+    }
+
+    /** Group photo upload (backend: POST /groups/:conversationId/picture). Any member of the group may do it. */
+    suspend fun uploadGroupPicture(context: Context, conversationId: Int, uri: Uri): DpResult {
+        val appContext = context.applicationContext
+        return scope.async { doUploadGroupPicture(appContext, conversationId, uri) }.await()
+    }
+
+    private suspend fun doUploadGroupPicture(context: Context, conversationId: Int, uri: Uri): DpResult {
+        val jpeg = try {
+            prepareJpeg(context, uri)
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't read the picked image", e)
+            null
+        }
+        if (jpeg == null) return DpResult.Failure("Couldn't read that image. Please pick another one.")
+
+        val response = try {
+            AuthRepository.callWithAuth { session ->
+                ProfileApi.uploadGroupPicture(conversationId, jpeg, session.accessToken)
+            }
+        } catch (e: IOException) {
+            Log.e(TAG, "Group picture upload failed (network)", e)
+            return DpResult.Failure("Can't reach the server. Check your internet connection.")
+        }
+        if (response == null) return DpResult.Failure("You are logged out. Please log in again.")
+
+        if (!response.isSuccess) {
+            val message = response.body?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: response.body?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: "Couldn't upload the photo (error ${response.status})."
+            return DpResult.Failure(message)
+        }
+
+        val pictureUrl = response.body?.optJSONObject("data")?.optString("picture_url")?.takeIf { it.isNotBlank() }
+            ?: return DpResult.Failure("The server sent an unexpected response.")
+
+        LocalChatStore.setGroupPicture(conversationId, pictureUrl) // the screens reload from the database
+        return DpResult.Success(pictureUrl)
     }
 
     /** Decodes (memory-safe), applies the EXIF rotation, shrinks to [MAX_SIDE] and encodes as JPEG. */
