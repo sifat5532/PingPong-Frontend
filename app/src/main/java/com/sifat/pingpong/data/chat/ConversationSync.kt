@@ -6,7 +6,10 @@ import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.auth.Session
 import com.sifat.pingpong.data.local.LocalChatStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.time.Instant
@@ -24,8 +27,8 @@ data class SyncMember(
     val role: String,
     val joinedAt: Long?,
     val leftAt: Long?,
-    val lastDeliveredSeq: Long,
-    val lastSeenSeq: Long,
+    val lastDeliveredSeq: Long = 0, // not in GET /conversations (yet): 0 keeps what the database has
+    val lastSeenSeq: Long = 0,
 )
 
 data class SyncConversation(
@@ -42,60 +45,90 @@ data class SyncConversation(
 )
 
 /**
- * Downloads every conversation of the logged-in user (with members and their profiles) from
- * GET /conversations and stores it in the local SQLite database, so an incoming message that only
- * carries a conversation id can be matched to a known direct/group conversation.
+ * Downloads every conversation of the logged-in user (members, member profiles and the ACTIVE
+ * DEVICES of those members + my other devices) from GET /conversations and stores it in the
+ * local SQLite database.
+ *
+ * Runs after login ([syncAfterLogin]) and every time the app is opened ([syncOnAppOpen]).
  */
 object ConversationSync {
 
     private const val TAG = "PingPongConvoSync"
+    private const val MIN_INTERVAL_MS = 15_000L // rotation / quick app switches don't hit the server again
+
+    // one sync at a time (login and app open can overlap)
+    private val syncMutex = Mutex()
+    @Volatile private var lastSyncAtMillis = 0L
 
     /**
      * Called by AuthRepository.doLogin BEFORE the session flips (the session isn't published yet,
      * so the fresh access token is used directly). Returns false if it failed (not fatal).
      */
     suspend fun syncAfterLogin(session: Session): Boolean = withContext(Dispatchers.IO) {
-        val response = try {
-            ConversationSyncApi.getAll(session.accessToken)
-        } catch (e: IOException) {
-            Log.w(TAG, "Conversation sync failed (network)", e)
-            return@withContext false
+        syncMutex.withLock {
+            val response = try {
+                ConversationSyncApi.getAll(session.accessToken)
+            } catch (e: IOException) {
+                Log.w(TAG, "Conversation sync failed (network)", e)
+                null
+            }
+            response != null && store(session, response)
         }
-        store(session.userId, session.deviceId, response)
     }
 
     /**
-     * Safety net for app start: if this device never finished the sync (e.g. no internet right
-     * after login), do it now. Does nothing when the sync already happened for this device id.
+     * Called from MainActivity.onStart (every time the app comes to the foreground).
+     * Does nothing when nobody is logged in or a sync finished less than 15 seconds ago.
      */
-    suspend fun syncIfNeeded() {
-        val session = AuthRepository.session.value ?: return
-        if (LocalChatStore.syncedDeviceId() == session.deviceId) return
-        val response = try {
-            AuthRepository.callWithAuth { ConversationSyncApi.getAll(it.accessToken) }
-        } catch (e: IOException) {
-            Log.w(TAG, "Conversation sync failed (network)", e)
-            null
-        } ?: return
-        store(session.userId, session.deviceId, response)
+    suspend fun syncOnAppOpen(): Boolean = withContext(Dispatchers.IO) {
+        if (recentlySynced()) return@withContext false
+        syncMutex.withLock {
+            if (recentlySynced()) return@withLock false // a login sync finished while we waited
+            val session = AuthRepository.session.value ?: return@withLock false
+            // refreshes an expired access token and retries once (see AuthRepository.callWithAuth)
+            val response = try {
+                AuthRepository.callWithAuth { ConversationSyncApi.getAll(it.accessToken) }
+            } catch (e: IOException) {
+                Log.w(TAG, "Conversation sync failed (network)", e)
+                null
+            }
+            if (response == null) false else store(session, response)
+        }
     }
+
+    private fun recentlySynced(): Boolean =
+        System.currentTimeMillis() - lastSyncAtMillis < MIN_INTERVAL_MS
 
     // ---------------------------------------------------------------------------------------
 
-    private suspend fun store(myUserId: Int, deviceId: Int, response: ApiResponse): Boolean {
+    private suspend fun store(session: Session, response: ApiResponse): Boolean {
         if (!response.isSuccess) {
             Log.w(TAG, "Conversation sync: server answered ${response.status}")
             return false
         }
         val data = response.body?.optJSONObject("data") ?: return false
         return try {
-            val users = data.getJSONArray("users").let { arr ->
+            // membersInfo = everybody except me, so I am added from the session
+            val me = SyncUser(
+                userId = session.userId,
+                username = session.username,
+                name = session.name,
+                bio = null,
+                profilePic = session.profilePicture,
+            )
+            val users = listOf(me) + data.getJSONArray("membersInfo").let { arr ->
                 List(arr.length()) { i -> parseUser(arr.getJSONObject(i)) }
             }
+            val membersByConversation = parseMembers(data.getJSONArray("member"))
             val conversations = data.getJSONArray("conversations").let { arr ->
-                List(arr.length()) { i -> parseConversation(arr.getJSONObject(i)) }
+                List(arr.length()) { i -> parseConversation(arr.getJSONObject(i), membersByConversation) }
             }
-            LocalChatStore.saveConversationSync(myUserId, deviceId, users, conversations)
+            val devices = parseDevices(data)
+
+            LocalChatStore.saveConversationSync(
+                session.userId, session.deviceId, users, conversations, devices
+            )
+            lastSyncAtMillis = System.currentTimeMillis()
             true
         } catch (e: Exception) {
             Log.e(TAG, "Conversation sync: bad response", e)
@@ -111,10 +144,32 @@ object ConversationSync {
         profilePic = o.stringOrNull("profile_pic_url"),
     )
 
-    private fun parseConversation(o: JSONObject): SyncConversation {
-        val membersArray = o.getJSONArray("members")
+    /** `member` is one flat list for all conversations: group it by conversation_id. */
+    private fun parseMembers(array: JSONArray): Map<Int, List<SyncMember>> {
+        val map = HashMap<Int, MutableList<SyncMember>>()
+        for (i in 0 until array.length()) {
+            val m = array.getJSONObject(i)
+            map.getOrPut(m.getInt("conversation_id")) { mutableListOf() }.add(
+                SyncMember(
+                    userId = m.getInt("user_id"),
+                    role = m.getString("role"),
+                    joinedAt = m.millisOrNull("joined_at"),
+                    leftAt = m.millisOrNull("left_at"),
+                    lastDeliveredSeq = m.optLong("last_delivered_seq", 0L),
+                    lastSeenSeq = m.optLong("last_seen_seq", 0L),
+                )
+            )
+        }
+        return map
+    }
+
+    private fun parseConversation(
+        o: JSONObject,
+        membersByConversation: Map<Int, List<SyncMember>>,
+    ): SyncConversation {
+        val id = o.getInt("conversation_id")
         return SyncConversation(
-            conversationId = o.getInt("conversation_id"),
+            conversationId = id,
             type = o.getString("type"),
             name = o.stringOrNull("name"),
             pictureUrl = o.stringOrNull("picture_url"),
@@ -122,19 +177,20 @@ object ConversationSync {
             createdAt = o.millisOrNull("created_at"),
             myRole = o.getString("my_role"),
             mutedUntil = o.millisOrNull("muted_until"),
-            myLastSeenSeq = o.getLong("my_last_seen_seq"),
-            members = List(membersArray.length()) { i ->
-                val m = membersArray.getJSONObject(i)
-                SyncMember(
-                    userId = m.getInt("user_id"),
-                    role = m.getString("role"),
-                    joinedAt = m.millisOrNull("joined_at"),
-                    leftAt = m.millisOrNull("left_at"),
-                    lastDeliveredSeq = m.getLong("last_delivered_seq"),
-                    lastSeenSeq = m.getLong("last_seen_seq"),
-                )
-            },
+            myLastSeenSeq = o.optLong("my_last_seen_seq", 0L), // pg sends BIGINT as a string, optLong handles it
+            members = membersByConversation[id].orEmpty(),
         )
+    }
+
+    /** Active devices of the other members (memberDevices) + my other devices (otherDevices). null = not in the response. */
+    private fun parseDevices(data: JSONObject): List<InfoDevice>? {
+        val contacts = data.optJSONArray("memberDevices")
+        val own = data.optJSONArray("otherDevices")
+        if (contacts == null && own == null) return null // old server: don't touch the table
+        return buildList {
+            contacts?.let { addAll(ConversationInfoParser.devices(it)) }
+            own?.let { addAll(ConversationInfoParser.devices(it)) }
+        }
     }
 
     // JSON null must not become the text "null"

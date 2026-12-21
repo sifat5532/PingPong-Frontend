@@ -8,6 +8,7 @@ import com.sifat.pingpong.data.chat.GroupMember
 import com.sifat.pingpong.data.chat.ConversationInfo      // <-- ADD
 import com.sifat.pingpong.data.chat.SyncConversation      // <-- ADD
 import com.sifat.pingpong.data.chat.SyncUser              // <-- ADD
+import com.sifat.pingpong.data.chat.InfoDevice
 import com.sifat.pingpong.data.user.UserSummary
 import com.sifat.pingpong.ui.model.Chat
 import kotlinx.coroutines.Dispatchers
@@ -213,6 +214,7 @@ object LocalChatStore {
         deviceId: Int,
         users: List<SyncUser>,
         conversations: List<SyncConversation>,
+        devices: List<InfoDevice>? = null, // null = the server didn't send devices: leave user_devices alone
     ) {
         withContext(Dispatchers.IO) {
             synchronized(LocalDatabase) {
@@ -287,6 +289,54 @@ object LocalChatStore {
                                     m.role, m.joinedAt, m.leftAt, m.lastDeliveredSeq, m.lastSeenSeq,
                                     c.conversationId, m.userId
                                 )
+                            )
+                        }
+
+                        // the server lists active members only: anybody else left / was removed
+                        // while the app was closed
+                        if (c.members.isNotEmpty()) {
+                            val listed = c.members.map { it.userId }
+                            db.execSQL(
+                                "UPDATE conversation_members SET left_at = ?, role = 'member' " +
+                                        "WHERE conversation_id = ? AND left_at IS NULL " +
+                                        "AND user_id NOT IN (${placeholders(listed.size)})",
+                                arrayOf<Any?>(now, c.conversationId, *listed.toTypedArray())
+                            )
+                        }
+                    }
+
+                    // 3b) active devices of the members (+ my other devices): listed = active,
+                    // every other device is marked revoked (kept as a row, so a late
+                    // "device:new" can't bring back a logged-out device)
+                    if (devices != null) {
+                        for (d in devices) {
+                            val deviceValues = ContentValues().apply {
+                                put("device_id", d.deviceId)
+                                put("user_id", d.userId)
+                                put("public_key", d.publicKey)
+                                put("device_name", d.deviceName)
+                                put("platform", d.platform)
+                                put("is_revoked", 0)
+                                put("fetched_at", now)
+                            }
+                            db.insertWithOnConflict("user_devices", null, deviceValues, SQLiteDatabase.CONFLICT_IGNORE)
+                            db.execSQL(
+                                "UPDATE user_devices SET user_id = ?, public_key = ?, device_name = ?, " +
+                                        "platform = ?, is_revoked = 0, fetched_at = ? WHERE device_id = ?",
+                                arrayOf<Any?>(d.userId, d.publicKey, d.deviceName, d.platform, now, d.deviceId)
+                            )
+                        }
+                        val deviceIds = devices.map { it.deviceId }
+                        if (deviceIds.isEmpty()) {
+                            db.execSQL(
+                                "UPDATE user_devices SET is_revoked = 1, fetched_at = ? WHERE is_revoked = 0",
+                                arrayOf<Any>(now)
+                            )
+                        } else {
+                            db.execSQL(
+                                "UPDATE user_devices SET is_revoked = 1, fetched_at = ? " +
+                                        "WHERE is_revoked = 0 AND device_id NOT IN (${placeholders(deviceIds.size)})",
+                                arrayOf<Any?>(now, *deviceIds.toTypedArray())
                             )
                         }
                     }

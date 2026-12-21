@@ -55,7 +55,6 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
                     LocalDatabase.ensureForUser(s.userId, s.deviceId)
-                    ConversationSync.syncIfNeeded()
                     ConversationInfoRepository.retryPending()      // <-- ADD
                 } catch (e: Exception) {
                     Log.e("PingPongDb", "Couldn't prepare the local database", e)
@@ -133,6 +132,16 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         WebSocketManager.onAppForeground()
         ConversationSession.onAppForeground()   // re-opens the conversation that is still showing
+
+        // GET /conversations on every app open (cold start and coming back from recents).
+        // Login does its own sync in AuthRepository.doLogin.
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                ConversationSync.syncOnAppOpen()
+            } catch (e: Exception) {
+                Log.e("PingPongSync", "Conversation sync on app open failed", e)
+            }
+        }
     }
 
     override fun onStop() {
