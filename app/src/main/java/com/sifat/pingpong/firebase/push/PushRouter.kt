@@ -18,6 +18,10 @@ object PushRouter {
         ConversationInfoPushHandler,
         DeviceNewPushHandler,          // <-- ADD
         DeviceLoggedOutPushHandler,    // <-- ADD
+        GroupAdminChangedPushHandler,  // <-- ADD
+        GroupMemberRemovedPushHandler, // <-- ADD
+        GroupRemovedPushHandler,       // <-- ADD
+        GroupDeletedPushHandler,       // <-- ADD
         // MessagePushHandler,   <- future: 'new_message', ...
     ).associateBy { it.type }
 
