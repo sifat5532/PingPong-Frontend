@@ -119,6 +119,48 @@ object ConversationSession {
         reconcileLocked()
     }
 
+    /** True if [conversationId] is currently visible on screen while the app is in the foreground. */
+    fun isOpenInForeground(conversationId: Int): Boolean =
+        foreground && wantedId == conversationId
+
+    /**
+     * Temporarily ensures [conversationId] is open on the websocket while executing [block]
+     * (used by forward message, because backend `message:send` requires the target conversation
+     * to be opened). Restores the previously open conversation afterward.
+     */
+    suspend fun <T> withTemporaryOpen(conversationId: Int, block: suspend () -> T): Result<T> =
+        mutex.withLock {
+            if (WebSocketManager.state.value != WsState.CONNECTED) {
+                return@withLock Result.failure(IllegalStateException("Not connected"))
+            }
+            val prevServerOpen = serverOpenId
+            if (prevServerOpen == conversationId) {
+                return@withLock runCatching { block() }
+            }
+            // End typing + exit current chat temporarily
+            if (typingSent && prevServerOpen != null) {
+                sendTyping(prevServerOpen, "end")
+                typingSent = false
+            }
+            if (prevServerOpen != null) {
+                exitOnServer(prevServerOpen)
+                serverOpenId = null
+            }
+            val openError = openOnServer(conversationId)
+            if (openError != null) {
+                // Restore previous chat on failure
+                reconcileLocked()
+                return@withLock Result.failure(IllegalStateException(openError))
+            }
+            val outcome = runCatching { block() }
+            // Exit temp chat and restore whatever the UI actually wants open
+            exitOnServer(conversationId)
+            serverOpenId = null
+            typingSent = false
+            reconcileLocked()
+            outcome
+        }
+
     // ---------------------------------------------------------------------------------------
     // Called by ConversationScreen
     // ---------------------------------------------------------------------------------------

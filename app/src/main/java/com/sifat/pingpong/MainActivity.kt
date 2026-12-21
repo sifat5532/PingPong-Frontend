@@ -27,10 +27,13 @@ import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationInfoRepository   // <-- ADD
 import com.sifat.pingpong.data.chat.GroupEvents
+import com.sifat.pingpong.data.chat.MessageRepository
 import com.sifat.pingpong.data.device.DeviceRepository
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
+import com.sifat.pingpong.notifications.AppNotifications
+import com.sifat.pingpong.notifications.MessageNotifications
 import com.sifat.pingpong.ui.auth.AuthFlow
 import com.sifat.pingpong.ui.PingPongApp
 import com.sifat.pingpong.ui.theme.PingPongTheme
@@ -67,7 +70,10 @@ class MainActivity : ComponentActivity() {
         GroupEvents.start()           // also BEFORE WebSocketManager.start()
         ConversationInfoRepository.start(applicationContext)   // <-- ADD (also BEFORE WebSocketManager.start())
         DeviceRepository.start()                               // <-- ADD
+        MessageRepository.start(applicationContext)            // <-- ADD (also BEFORE WebSocketManager.start())
         WebSocketManager.start()
+
+        handleNotificationIntent(intent)
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -125,6 +131,20 @@ class MainActivity : ComponentActivity() {
                 }
                 // ===== ADD UNTIL HERE =====
             }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: android.content.Intent?) {
+        val convId = intent?.getIntExtra(AppNotifications.EXTRA_CONVERSATION_ID, -1) ?: -1
+        if (convId > 0) {
+            MessageNotifications.requestOpenConversation(convId)
+            intent?.removeExtra(AppNotifications.EXTRA_CONVERSATION_ID)
         }
     }
 

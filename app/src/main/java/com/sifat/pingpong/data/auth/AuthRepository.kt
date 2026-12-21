@@ -6,6 +6,7 @@ import android.util.Log
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationInfoParser
+import com.sifat.pingpong.data.crypto.CryptoManager
 import com.sifat.pingpong.data.device.DeviceRepository
 import com.sifat.pingpong.firebase.FcmTokenHelper
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +23,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
-import java.security.SecureRandom
 import kotlin.coroutines.resume
 
 sealed interface AuthResult {
@@ -85,6 +85,7 @@ object AuthRepository {
 
     /** Called when the user taps OK on the "Session ended" dialog: now the real local logout happens. */
     fun acknowledgeSessionEnded() {
+        CryptoManager.clearKeys()
         _session.value = null          // MainActivity switches to the login screen, the websocket disconnects
         _sessionEnded.value = false
     }
@@ -92,7 +93,9 @@ object AuthRepository {
 
     fun init(context: Context) {
         if (::store.isInitialized) return
-        store = SessionStore(context.applicationContext)
+        val app = context.applicationContext
+        store = SessionStore(app)
+        CryptoManager.init(app)
         _session.value = store.load()
     }
 
@@ -117,6 +120,7 @@ object AuthRepository {
                 }
             }
             store.clear()
+            CryptoManager.clearKeys()
             _session.value = null
         }.await()
     }
@@ -248,6 +252,10 @@ object AuthRepository {
             )
         }
 
+        // Generate a fresh libsodium X25519 keypair for this device login.
+        // Only persisted into encrypted Keystore storage after the server accepts login.
+        val keyPair = CryptoManager.generateKeyPair()
+
         val response = try {
             AuthApi.login(
                 identity = identity,
@@ -255,25 +263,35 @@ object AuthRepository {
                 deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(100),
                 platform = "android",
                 fcmToken = fcmToken,
-                publicKey = newDevicePublicKey(),
+                publicKey = keyPair.publicKeyBase64,
             )
         } catch (e: IOException) {
+            keyPair.clear()
             Log.e(TAG, "login failed", e)
             return networkFailure()
         }
-        if (!response.isSuccess) return response.toFailure()
+        if (!response.isSuccess) {
+            keyPair.clear()
+            return response.toFailure()
+        }
 
         val parsed = try {
             response.body?.optJSONObject("data")?.toSession()
         } catch (e: JSONException) {
             null
         }
-        val session = parsed ?: return AuthResult.Failure("The server sent an unexpected response.")
+        val session = parsed ?: run {
+            keyPair.clear()
+            return AuthResult.Failure("The server sent an unexpected response.")
+        }
 
         try {
+            CryptoManager.persistKeyPair(keyPair)
             store.save(session)
         } catch (e: Exception) {
             return AuthResult.Failure("Couldn't store your login securely on this device.")
+        } finally {
+            keyPair.clear()
         }
 
         // ===== ADD FROM HERE =====
@@ -318,17 +336,6 @@ object AuthRepository {
 
     private suspend fun awaitFcmToken(): String? = suspendCancellableCoroutine { cont ->
         FcmTokenHelper.fetchToken { token -> cont.resume(token) }
-    }
-
-    /**
-     * TODO(libsodium): PLACEHOLDER. The backend requires a device public key (max 64 chars), but the
-     * app has no libsodium yet. Replace this with the real crypto_box public key of a keypair
-     * generated once per device (keep the private key in the Keystore). Until then this value is
-     * random and can NOT be used to encrypt messages for this device.
-     */
-    private fun newDevicePublicKey(): String {
-        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        return bytes.joinToString("") { "%02x".format(it) } // 64 hex chars
     }
 
     private fun networkFailure() = AuthResult.Failure(

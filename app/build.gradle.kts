@@ -63,6 +63,17 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
     implementation(libs.okhttp)
+    implementation(libs.lazysodium.android) {
+        artifact {
+            type = "aar"
+        }
+        exclude(group = "net.java.dev.jna", module = "jna")
+    }
+    implementation(libs.jna) {
+        artifact {
+            type = "aar"
+        }
+    }
 
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)

@@ -11,6 +11,7 @@ import com.sifat.pingpong.data.chat.SyncUser              // <-- ADD
 import com.sifat.pingpong.data.chat.InfoDevice
 import com.sifat.pingpong.data.user.UserSummary
 import com.sifat.pingpong.ui.model.Chat
+import com.sifat.pingpong.ui.model.MessageStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,6 +34,11 @@ object LocalChatStore {
 
     /** Emits every time the chat list in the database changed, so the UI reloads it. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
+
+    /** Triggers a chat list reload (called by LocalMessageStore after message updates). */
+    fun notifyChanged() {
+        _changes.tryEmit(Unit)
+    }
 
     /**
      * Saves the person we just started a direct conversation with, the conversation itself and its
@@ -797,13 +803,18 @@ private fun readPending(db: SQLiteDatabase): MutableSet<Int> =
                            v.last_activity_at,       -- 7
                            v.unread_count,           -- 8
                            v.muted_until,            -- 9
-                            v.is_pinned,              -- 10
-u.profile_pic,            -- 11 (dp file name)
-                             v.left_at,                -- 12 (set = I left / was removed)
-                             v.picture_url             -- 13 (group photo)
-                       FROM v_chat_list v
-                       LEFT JOIN users u ON u.user_id = v.peer_user_id
-                      WHERE v.is_archived = 0
+                           v.is_pinned,              -- 10
+                           u.profile_pic,            -- 11 (dp file name)
+                           v.left_at,                -- 12 (set = I left / was removed)
+                           v.picture_url,            -- 13 (group photo)
+                           v.last_message_is_outgoing, -- 14
+                           ms.status,                -- 15 (tick status for outgoing)
+                           su.name                   -- 16 (sender name for group preview)
+                      FROM v_chat_list v
+                      LEFT JOIN users u ON u.user_id = v.peer_user_id
+                      LEFT JOIN v_message_status ms ON ms.message_id = v.last_message_id
+                      LEFT JOIN users su ON su.user_id = v.last_message_sender_id
+                     WHERE v.is_archived = 0
                      ORDER BY v.is_pinned DESC, v.last_activity_at DESC
                     """.trimIndent(),
                     null
@@ -812,12 +823,26 @@ u.profile_pic,            -- 11 (dp file name)
                     while (c.moveToNext()) {
                         val hasLastMessage = !c.isNull(4)
                         val isGroup = c.getString(1) == "group"
+                        val isOutgoing = hasLastMessage && c.getInt(14) == 1
                         val title = (if (isGroup) c.getString(2) else c.getString(3)) ?: "Unknown"
+                        val rawBody = c.getString(5) ?: ""
+                        val senderFirst = if (!c.isNull(16)) {
+                            c.getString(16).trim().substringBefore(' ').takeIf { it.isNotBlank() }
+                        } else null
                         val lastText = when {
                             !hasLastMessage -> "No messages yet"
                             !c.isNull(6) -> "This message was deleted"
-                            else -> c.getString(5) ?: ""
+                            isGroup && !isOutgoing && senderFirst != null -> "$senderFirst: $rawBody"
+                            else -> rawBody
                         }
+                        val lastStatus = if (hasLastMessage && isOutgoing && c.isNull(6)) {
+                            when (c.getString(15)) {
+                                "seen" -> MessageStatus.SEEN
+                                "delivered" -> MessageStatus.DELIVERED
+                                "sent" -> MessageStatus.SENT
+                                else -> MessageStatus.SENT
+                            }
+                        } else null
                         list.add(
                             Chat(
                                 id = c.getInt(0),
@@ -828,9 +853,9 @@ u.profile_pic,            -- 11 (dp file name)
                                 isMuted = !c.isNull(9) && c.getLong(9) > now,
                                 isPinned = c.getInt(10) == 1,
                                 profilePic = if (isGroup) c.getString(13) else c.getString(11),
-                                isGroup = isGroup,                 // <-- ADD
+                                isGroup = isGroup,
                                 hasLeft = !c.isNull(12),
-                                // TODO: lastMessageStatus (ticks) comes from the v_message_status view
+                                lastMessageStatus = lastStatus,
                             )
                         )
                     }

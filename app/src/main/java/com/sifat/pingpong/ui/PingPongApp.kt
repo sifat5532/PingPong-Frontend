@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext                       // <-- AD
 import com.sifat.pingpong.data.chat.ConversationRepository
 import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.chat.StartConversationResult            // <-- ADD
+import com.sifat.pingpong.data.local.LocalMessageStore
+import com.sifat.pingpong.notifications.MessageNotifications
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
@@ -146,6 +148,32 @@ fun PingPongApp(
                 }
                 if (text != null) Toast.makeText(context, text, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    // Tapping a message notification opens that conversation directly.
+    LaunchedEffect(Unit) {
+        MessageNotifications.openConversationRequests.collect { convId ->
+            if (showRealChat && realChatId == convId) return@collect
+            val meta = LocalMessageStore.conversationMeta(convId) ?: return@collect
+            val prevId = realChatId
+            if (showRealChat && prevId != convId) {
+                ConversationRepository.exitConversation(prevId)
+            }
+            val chat = Chat(
+                id = meta.conversationId,
+                name = meta.title,
+                lastMessage = "",
+                time = "",
+                profilePic = meta.pic,
+                isGroup = meta.isGroup,
+            )
+            showNewChat = false
+            showNewGroup = false
+            showGroupInfo = false
+            showAddMembers = false
+            showRealChat = false
+            openExistingChat(chat)
         }
     }
     // ===== ADD UNTIL HERE =====
