@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.sifat.pingpong.MainActivity
+import com.sifat.pingpong.R
 
 /** The one place that builds and shows notifications. Every push handler uses this. */
 object AppNotifications {
@@ -51,7 +52,7 @@ object AppNotifications {
         )
 
         val notification = NotificationCompat.Builder(app, channelId)
-            .setSmallIcon(android.R.drawable.stat_notify_chat) // TODO: replace with the app icon
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
