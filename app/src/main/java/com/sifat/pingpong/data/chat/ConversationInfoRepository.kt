@@ -40,17 +40,47 @@ object ConversationInfoRepository {
         val app = context.applicationContext
         scope.launch {
             WebSocketManager.events.collect { event ->
-                if (event.event != EVENT) return@collect
-                val handled = try {
-                    handleWsEvent(app, event)
-                } catch (e: Exception) { // must not kill the collector
-                    Log.e(TAG, "Couldn't handle $EVENT", e)
-                    false
+                try { // an error must not kill the collector
+                    when (event.event) {
+                        EVENT -> {
+                            // ack only AFTER it is saved (and the notification is shown)
+                            if (handleWsEvent(app, event) && event.ackId != null) {
+                                WebSocketManager.ack(event.ackId)
+                            }
+                        }
+                        // I was added to an existing group
+                        "conversation:new" -> handleConversationNew(app, event)
+                        // other people were added to a group I'm in
+                        "group:members_added" -> {
+                            val id = event.data?.optInt("conversation_id", -1) ?: -1
+                            if (id > 0) refreshParticipants(id)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Couldn't handle ${event.event}", e)
                 }
-                // ack only AFTER it is saved (and the notification is shown)
-                if (handled && event.ackId != null) WebSocketManager.ack(event.ackId)
             }
         }
+    }
+
+    // same steps as the FCM push: save the conversation, download members + devices, notify
+    private suspend fun handleConversationNew(context: Context, event: WsEvent) {
+        val data = event.data ?: return
+        handlePush(
+            context,
+            mapOf(
+                "conversation_id" to data.optInt("conversation_id", -1).toString(),
+                "conversation_type" to data.optString("type"),
+                "creator_id" to data.optInt("creator_id", -1).toString(),
+                "name" to if (data.isNull("name")) "" else data.optString("name"),
+            )
+        )
+    }
+
+    /** Downloads members + devices again. If the network fails, it is retried at the next app start. */
+    suspend fun refreshParticipants(conversationId: Int) {
+        LocalChatStore.setParticipantsPending(conversationId, true)
+        retryPending()
     }
 
     // ---------------------------------------------------------------------------------------

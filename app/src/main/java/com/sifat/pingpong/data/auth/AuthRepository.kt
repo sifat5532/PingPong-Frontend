@@ -5,6 +5,8 @@ import android.os.Build
 import android.util.Log
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
+import com.sifat.pingpong.data.chat.ConversationInfoParser
+import com.sifat.pingpong.data.device.DeviceRepository
 import com.sifat.pingpong.firebase.FcmTokenHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -291,6 +293,22 @@ object AuthRepository {
         // Not fatal: if it fails, ConversationSync.syncIfNeeded() retries at the next app start.
         if (!ConversationSync.syncAfterLogin(session)) {
             Log.w(TAG, "Conversations were not synced at login")
+        }
+        // ===== ADD UNTIL HERE =====
+
+        // ===== ADD FROM HERE =====
+        // devices of my contacts + my other devices
+        try {
+            val data = response.body?.optJSONObject("data")
+            val contacts = data?.optJSONArray("conversationParticipantsDevices")
+            val own = data?.optJSONArray("otherDevices")
+            if (contacts != null && own != null) {
+                DeviceRepository.saveSnapshot(
+                    ConversationInfoParser.devices(contacts) + ConversationInfoParser.devices(own)
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't save the devices", e)
         }
         // ===== ADD UNTIL HERE =====
 

@@ -16,6 +16,8 @@ object PushRouter {
 
     private val handlers: Map<String, PushHandler> = listOf<PushHandler>(
         ConversationInfoPushHandler,
+        DeviceNewPushHandler,          // <-- ADD
+        DeviceLoggedOutPushHandler,    // <-- ADD
         // MessagePushHandler,   <- future: 'new_message', ...
     ).associateBy { it.type }
 

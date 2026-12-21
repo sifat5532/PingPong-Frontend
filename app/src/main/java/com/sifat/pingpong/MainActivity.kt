@@ -27,6 +27,7 @@ import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationInfoRepository   // <-- ADD
 import com.sifat.pingpong.data.chat.GroupEvents
+import com.sifat.pingpong.data.device.DeviceRepository
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
         ConversationSession.start()   // must come BEFORE WebSocketManager.start()
         GroupEvents.start()           // also BEFORE WebSocketManager.start()
         ConversationInfoRepository.start(applicationContext)   // <-- ADD (also BEFORE WebSocketManager.start())
+        DeviceRepository.start()                               // <-- ADD
         WebSocketManager.start()
 
         setContent {

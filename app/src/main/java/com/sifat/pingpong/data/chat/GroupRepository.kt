@@ -102,6 +102,7 @@ object GroupRepository {
         val added = users.filter { it.userId in addedIds }
         try {
             LocalChatStore.addGroupMembers(conversationId, added)
+            ConversationInfoRepository.refreshParticipants(conversationId)   // <-- ADD
         } catch (e: Exception) {
             Log.e(TAG, "Couldn't save the new members locally", e) // not fatal
         }
