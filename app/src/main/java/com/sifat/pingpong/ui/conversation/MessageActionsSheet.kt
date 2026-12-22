@@ -23,7 +23,6 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,8 +76,7 @@ fun MessageActionsSheet(
     onForward: () -> Unit,
     onEdit: () -> Unit,
     onCopy: () -> Unit,
-    onDeleteForMe: () -> Unit,
-    onDeleteForEveryone: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -148,15 +146,7 @@ fun MessageActionsSheet(
                 }
                 ActionRow(Icons.Default.ContentCopy, "Copy", onClick = onCopy)
             }
-            ActionRow(Icons.Default.Delete, "Delete for me", onClick = onDeleteForMe)
-            if (message.isMine && !message.isDeleted) {
-                ActionRow(
-                    icon = Icons.Default.DeleteForever,
-                    label = "Delete for everyone",
-                    tint = cs.error,
-                    onClick = onDeleteForEveryone
-                )
-            }
+            ActionRow(Icons.Default.Delete, "Delete", tint = cs.error, onClick = onDelete)
         }
     }
 
@@ -246,5 +236,28 @@ private fun CustomEmojiDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
+    )
+}
+
+/** WhatsApp-style delete dialog. */
+@Composable
+fun DeleteMessageDialog(
+    canDeleteForEveryone: Boolean,
+    onDismiss: () -> Unit,
+    onDeleteForMe: () -> Unit,
+    onDeleteForEveryone: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete message?") },
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                if (canDeleteForEveryone) {
+                    TextButton(onClick = onDeleteForEveryone) { Text("Delete for everyone") }
+                }
+                TextButton(onClick = onDeleteForMe) { Text("Delete for me") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
     )
 }

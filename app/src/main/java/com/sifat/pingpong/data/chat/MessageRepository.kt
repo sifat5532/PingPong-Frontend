@@ -44,6 +44,7 @@ object MessageRepository {
     private const val EVENT_DELIVERED = "message:delivered"
     private const val EVENT_SEEN = "message:seen"
     private const val EVENT_RECEIPTS_STATUS = "message:receipts_status"
+    private const val EVENT_MEDIA_DELETED = "media:deleted"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -312,7 +313,7 @@ object MessageRepository {
         return SendMessageResult.Sent
     }
 
-    /** Deletes an outgoing message for everyone. */
+    /** Deletes an outgoing message for everyone, including its files on the server. */
     suspend fun sendDeleteForEveryone(conversationId: Int, targetEventId: String): SendMessageResult {
         val session = AuthRepository.session.value
             ?: return SendMessageResult.Failure("Not logged in")
@@ -321,6 +322,8 @@ object MessageRepository {
         if (!ref.isOutgoing) {
             return SendMessageResult.Failure("You can only delete your own messages for everyone")
         }
+        // read BEFORE applyDeleteForEveryone, which removes the attachment rows
+        val mediaIds = LocalMediaStore.forMessage(conversationId, targetEventId).mapNotNull { it.remoteId }
 
         val now = System.currentTimeMillis()
         val eventId = UUID.randomUUID().toString()
@@ -332,6 +335,9 @@ object MessageRepository {
         )
         val result = encryptAndSendRaw(conversationId, eventId, payload, useTempOpen = false)
         if (!result.sent) return SendMessageResult.Failure(result.error ?: "Couldn't delete message")
+
+        // only after the delete message is sent, so nobody is left with a message whose file is gone
+        MediaRepository.deleteFromServer(mediaIds)
 
         LocalMessageStore.applyDeleteForEveryone(
             conversationId = conversationId,
@@ -393,6 +399,10 @@ object MessageRepository {
                             MessageNotifications.showForConversation(ctx, conversationId)
                         }
                     }
+                }
+                EVENT_MEDIA_DELETED -> {
+                    // nothing to store: the encrypted "delete" message removes the local files
+                    event.ackId?.let { WebSocketManager.ack(it) }
                 }
                 EVENT_DELIVERED -> {
                     val conversationId = data.optInt("conversation_id", -1)

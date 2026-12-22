@@ -151,6 +151,7 @@ fun ConversationScreen(
     var editingMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var forwardingMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
+    var deletingMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
 
     val listState = rememberLazyListState()
 
@@ -532,19 +533,31 @@ fun ConversationScreen(
                 clipboard.setText(AnnotatedString(msg.body))
                 Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
             },
-            onDeleteForMe = {
+            onDelete = {
                 selectedMessage = null
+                deletingMessage = msg
+            }
+        )
+    }
+
+    deletingMessage?.let { msg ->
+        DeleteMessageDialog(
+            // a message still uploading or failed can't be deleted for everyone
+            canDeleteForEveryone = msg.isMine && !msg.isDeleted && msg.sendState == "sent" && !isLeft,
+            onDismiss = { deletingMessage = null },
+            onDeleteForMe = {
+                deletingMessage = null
                 scope.launch { MessageRepository.deleteForMe(chatId, msg.eventId) }
             },
             onDeleteForEveryone = {
-                selectedMessage = null
+                deletingMessage = null
                 scope.launch {
                     val res = MessageRepository.sendDeleteForEveryone(chatId, msg.eventId)
                     if (res is SendMessageResult.Failure) {
                         Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
+            },
         )
     }
 
@@ -802,7 +815,7 @@ private fun RealMessageBubble(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                "This message was deleted",
+                                if (message.isMine) "You deleted this message" else "This message was deleted",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontStyle = FontStyle.Italic,
                                 color = metaColor

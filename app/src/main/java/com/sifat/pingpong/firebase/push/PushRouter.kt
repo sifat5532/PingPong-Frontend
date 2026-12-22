@@ -23,6 +23,7 @@ object PushRouter {
         GroupRemovedPushHandler,       // <-- ADD
         GroupDeletedPushHandler,       // <-- ADD
         MessagePushHandler,            // <-- ADD ('new_message')
+        MediaDeletedPushHandler,
     ).associateBy { it.type }
 
     suspend fun route(context: Context, data: Map<String, String>) {

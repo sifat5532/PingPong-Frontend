@@ -7,6 +7,8 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
@@ -57,5 +59,18 @@ internal object MediaApi {
             }
             return ApiResponse(response.code, null)
         }
+    }
+
+    /** DELETE /mediaSend/media, body {"media_ids": [...]}. The server removes only the uploader's files. */
+    @Throws(IOException::class)
+    fun delete(mediaIds: List<String>, accessToken: String): ApiResponse {
+        val body = JSONObject().put("media_ids", JSONArray(mediaIds)).toString()
+            .toRequestBody("application/json".toMediaType())
+        val request = Request.Builder()
+            .url(AppConfig.BASE_URL + "/mediaSend/media")
+            .header("Authorization", "Bearer $accessToken")
+            .delete(body)
+            .build()
+        client.newCall(request).execute().use { return ApiResponse(it.code, null) }
     }
 }

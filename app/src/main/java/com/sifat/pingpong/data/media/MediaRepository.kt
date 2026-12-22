@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
@@ -108,6 +109,29 @@ object MediaRepository {
             } finally {
                 encrypted.delete()
                 downloading.remove(a.id)
+            }
+        }
+    }
+
+    /**
+     * Removes the server copies of a message deleted for everyone. Runs in this object's scope, so
+     * leaving the chat doesn't cancel it. If every try fails, the files stay until they expire.
+     */
+    fun deleteFromServer(mediaIds: List<String>) {
+        if (mediaIds.isEmpty()) return
+        scope.launch {
+            repeat(3) { attempt ->
+                try {
+                    val response = AuthRepository.callWithAuth { MediaApi.delete(mediaIds, it.accessToken) }
+                        ?: return@launch // logged out
+                    // 404 = already gone (expired, or deleted from another device)
+                    if (response.isSuccess || response.status == 404) return@launch
+                    Log.w(TAG, "Media delete failed: ${response.status}")
+                    if (response.status < 500) return@launch
+                } catch (e: IOException) {
+                    Log.w(TAG, "Media delete failed", e)
+                }
+                delay(2_000L * (attempt + 1))
             }
         }
     }

@@ -24,3 +24,9 @@ object MessagePushHandler : PushHandler {
         return MessageRepository.syncPendingMessages(context.applicationContext, conversationId)
     }
 }
+
+/** `media:deleted`: nothing to show. The encrypted "delete" message removes the local copy. */
+object MediaDeletedPushHandler : PushHandler {
+    override val type: String = "media:deleted"
+    override suspend fun handle(context: Context, data: Map<String, String>): Boolean = true
+}
