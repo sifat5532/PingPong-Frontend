@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextAlign                 // <-- ADD
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.chat.ConversationSession             // <-- ADD
+import com.sifat.pingpong.data.chat.ConversationSync
 import com.sifat.pingpong.data.local.LocalChatStore             // <-- ADD
 import com.sifat.pingpong.data.image.AvatarKind
 import com.sifat.pingpong.ui.components.Avatar
@@ -40,6 +41,7 @@ fun ChatListScreen(
 
     // Chats from the local SQLite database. null = still loading (so "No chats yet" doesn't flash).
     var allChats by remember { mutableStateOf<List<Chat>?>(null) }
+    val isSyncing by ConversationSync.isSyncing.collectAsState()
     LaunchedEffect(Unit) {
         allChats = LocalChatStore.loadChatList()
         // reload whenever a conversation is saved/changed in the database
@@ -86,14 +88,23 @@ fun ChatListScreen(
         )
 
         if (allChats != null && chats.isEmpty()) {
-            Text(
-                if (allChats.isNullOrEmpty()) "No chats yet. Tap the pencil button to start one."
-                else "No chats match your search.",
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyMedium,
-                color = cs.onSurfaceVariant
-            )
+            if (allChats.isNullOrEmpty() && isSyncing) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                }
+            } else {
+                Text(
+                    if (allChats.isNullOrEmpty()) "No chats yet. Tap the pencil button to start one."
+                    else "No chats match your search.",
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
         }
 
         LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) { // room for the FAB

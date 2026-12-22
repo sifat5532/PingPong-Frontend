@@ -28,6 +28,7 @@ import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationInfoRepository   // <-- ADD
 import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.chat.MessageRepository
+import com.sifat.pingpong.data.crypto.CryptoManager
 import com.sifat.pingpong.data.device.DeviceRepository
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
@@ -53,9 +54,10 @@ class MainActivity : ComponentActivity() {
 
         // ===== ADD FROM HERE =====
         LocalDatabase.init(applicationContext)
-        // App restarted while logged in: make sure the database exists and belongs to this user.
-        AuthRepository.session.value?.let { s ->
-            lifecycleScope.launch(Dispatchers.IO) {
+        // Warm native libsodium + keystore off the main thread; prepare local DB when logged in.
+        lifecycleScope.launch(Dispatchers.IO) {
+            CryptoManager.warmUp()
+            AuthRepository.session.value?.let { s ->
                 try {
                     LocalDatabase.ensureForUser(s.userId, s.deviceId)
                     ConversationInfoRepository.retryPending()      // <-- ADD

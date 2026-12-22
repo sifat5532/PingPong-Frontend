@@ -22,6 +22,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -42,6 +44,7 @@ object MediaRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloading = ConcurrentHashMap.newKeySet<Long>()
+    private val downloadSemaphore = Semaphore(3)
 
     private class Source(val file: File, val name: String, val mime: String)
 
@@ -86,29 +89,60 @@ object MediaRepository {
         }.await()
     }
 
-    /** Download + decrypt one attachment. Repeated calls while it is running are ignored. */
+    /** Download + decrypt one attachment, or reuse an already saved local file for its remoteId. */
     fun download(context: Context, conversationId: Int, a: Attachment) {
         val app = context.applicationContext
         if (!downloading.add(a.id)) return
         scope.launch {
-            val encrypted = File(app.cacheDir, "${UUID.randomUUID()}.enc")
-            val target = newFile(app, a.fileName)
-            try {
-                LocalMediaStore.setState(conversationId, a.id, "downloading")
-                val id = UUID.fromString(a.remoteId).toString() // comes from the sender: never trust it in a URL
-                val response = AuthRepository.callWithAuth { MediaApi.download(id, encrypted, it.accessToken) }
-                if (response?.isSuccess != true) throw IOException("Server returned ${response?.status}")
-                MediaCrypto.decrypt(encrypted, target, a.key!!, a.header!!)
-                LocalMediaStore.setState(conversationId, a.id, "downloaded", target.absolutePath)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Download failed", e)
-                target.delete()
-                LocalMediaStore.setState(conversationId, a.id, "failed")
-            } finally {
-                encrypted.delete()
-                downloading.remove(a.id)
+            downloadSemaphore.withPermit {
+                val id = try {
+                    UUID.fromString(a.remoteId).toString() // comes from the sender: never trust it in a URL
+                } catch (_: Exception) {
+                    LocalMediaStore.setState(conversationId, a.id, "failed")
+                    downloading.remove(a.id)
+                    return@withPermit
+                }
+
+                // Reuse the already-saved decrypted file if present on disk (no network or decryption).
+                val existingOnDisk = sequenceOf(
+                    a.localPath?.let(::File),
+                    LocalMediaStore.findLocalPathByRemoteId(id)?.let(::File),
+                    remoteFile(app, id, a.fileName)
+                ).filterNotNull().firstOrNull { it.exists() && it.length() > 0L }
+
+                if (existingOnDisk != null) {
+                    if (a.localPath != existingOnDisk.absolutePath || a.state != "downloaded") {
+                        LocalMediaStore.setState(conversationId, a.id, "downloaded", existingOnDisk.absolutePath)
+                    }
+                    downloading.remove(a.id)
+                    return@withPermit
+                }
+
+                val encrypted = File(app.cacheDir, "${UUID.randomUUID()}.enc")
+                val target = remoteFile(app, id, a.fileName)
+                val tempTarget = File(target.parentFile, "${target.name}.part")
+                try {
+                    LocalMediaStore.setState(conversationId, a.id, "downloading")
+                    val response = AuthRepository.callWithAuth { MediaApi.download(id, encrypted, it.accessToken) }
+                    if (response?.isSuccess != true) throw IOException("Server returned ${response?.status}")
+                    MediaCrypto.decrypt(encrypted, tempTarget, a.key!!, a.header!!)
+                    if (!tempTarget.renameTo(target)) {
+                        tempTarget.copyTo(target, overwrite = true)
+                        tempTarget.delete()
+                    }
+                    LocalMediaStore.setState(conversationId, a.id, "downloaded", target.absolutePath)
+                } catch (e: CancellationException) {
+                    tempTarget.delete()
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Download failed", e)
+                    tempTarget.delete()
+                    if (!target.exists() || target.length() == 0L) target.delete()
+                    LocalMediaStore.setState(conversationId, a.id, "failed")
+                } finally {
+                    encrypted.delete()
+                    downloading.remove(a.id)
+                }
             }
         }
     }
@@ -254,6 +288,11 @@ object MediaRepository {
 
     private fun newFile(context: Context, name: String): File {
         val dir = File(context.filesDir, "media/${UUID.randomUUID()}").apply { mkdirs() }
+        return File(dir, safeName(name))
+    }
+
+    private fun remoteFile(context: Context, remoteId: String, name: String): File {
+        val dir = File(context.filesDir, "media/remote_$remoteId").apply { mkdirs() }
         return File(dir, safeName(name))
     }
 

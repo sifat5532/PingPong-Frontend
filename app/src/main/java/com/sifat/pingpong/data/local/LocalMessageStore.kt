@@ -190,7 +190,7 @@ object LocalMessageStore {
                             )
                         }
                     }
-                    list
+                    mergeMessagesChronologically(list)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Couldn't load messages", e)
@@ -916,6 +916,40 @@ object LocalMessageStore {
         _changes.tryEmit(conversationId)
         LocalChatStore.notifyChanged()
     }
+}
+
+/**
+ * Keeps confirmed messages (`seq != null`) strictly in `conversation_seq` order while placing
+ * unsent/failed messages (`seq == null`) at their chronological `sentAt` position.
+ */
+internal fun mergeMessagesChronologically(messages: List<ChatMessage>): List<ChatMessage> {
+    val confirmed = ArrayList<ChatMessage>(messages.size)
+    val unsent = ArrayList<ChatMessage>()
+    for (m in messages) {
+        if (m.seq != null) confirmed.add(m) else unsent.add(m)
+    }
+    if (unsent.isEmpty()) return confirmed
+    unsent.sortWith(compareBy<ChatMessage> { it.sentAt }.thenBy { it.localId })
+    if (confirmed.isEmpty()) return unsent
+
+    val merged = ArrayList<ChatMessage>(messages.size)
+    var uIdx = 0
+    var maxConfirmedTime = Long.MIN_VALUE
+    for (c in confirmed) {
+        if (c.sentAt > maxConfirmedTime) maxConfirmedTime = c.sentAt
+        while (
+            uIdx < unsent.size &&
+            (unsent[uIdx].sentAt < maxConfirmedTime ||
+                (unsent[uIdx].sentAt == maxConfirmedTime && unsent[uIdx].localId < c.localId))
+        ) {
+            merged.add(unsent[uIdx++])
+        }
+        merged.add(c)
+    }
+    while (uIdx < unsent.size) {
+        merged.add(unsent[uIdx++])
+    }
+    return merged
 }
 
 data class StoredMessageRef(

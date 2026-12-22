@@ -1,5 +1,6 @@
 package com.sifat.pingpong.data.chat
 
+import androidx.compose.runtime.Immutable
 import com.sifat.pingpong.ui.model.MessageStatus
 import org.json.JSONArray
 import org.json.JSONException
@@ -99,6 +100,7 @@ data class MediaRef(
 }
 
 /** One row of the local `attachments` table. */
+@Immutable
 data class Attachment(
     val id: Long,
     val position: Int,
@@ -111,8 +113,40 @@ data class Attachment(
     val header: ByteArray?,
     val localPath: String?,
     val state: String, // pending | uploading | uploaded | downloading | downloaded | failed
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is Attachment) return false
+        return id == other.id &&
+            position == other.position &&
+            mediaType == other.mediaType &&
+            mimeType == other.mimeType &&
+            fileName == other.fileName &&
+            sizeBytes == other.sizeBytes &&
+            remoteId == other.remoteId &&
+            (key contentEquals other.key) &&
+            (header contentEquals other.header) &&
+            localPath == other.localPath &&
+            state == other.state
+    }
 
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + position
+        result = 31 * result + mediaType.hashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + fileName.hashCode()
+        result = 31 * result + sizeBytes.hashCode()
+        result = 31 * result + (remoteId?.hashCode() ?: 0)
+        result = 31 * result + (key?.contentHashCode() ?: 0)
+        result = 31 * result + (header?.contentHashCode() ?: 0)
+        result = 31 * result + (localPath?.hashCode() ?: 0)
+        result = 31 * result + state.hashCode()
+        return result
+    }
+}
+
+@Immutable
 data class MessageReactionSummary(
     val emoji: String,
     val count: Int,
@@ -120,6 +154,7 @@ data class MessageReactionSummary(
 )
 
 /** A visible message loaded from SQLite for the conversation screen. */
+@Immutable
 data class ChatMessage(
     val localId: Long,
     val eventId: String,

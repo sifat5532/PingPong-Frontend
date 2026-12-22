@@ -11,30 +11,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Forward
-import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,127 +51,65 @@ private val EXTRA_EMOJIS = listOf(
 )
 
 /**
- * Long-press menu for a message:
- *  - Quick bar with 5 common reactions + "+" button to pick/enter any custom emoji
- *  - Contextual actions: Reply, Forward, Edit (within 10 min), Copy, Delete for me, Delete for everyone
+ * WhatsApp-style floating reaction pill shown directly above the selected message without
+ * stealing focus or hiding the soft keyboard.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MessageActionsSheet(
+fun EmojiReactionBar(
     message: ChatMessage,
-    onDismiss: () -> Unit,
     onReact: (String) -> Unit,
-    onReply: () -> Unit,
-    onForward: () -> Unit,
-    onEdit: () -> Unit,
-    onCopy: () -> Unit,
-    onDelete: () -> Unit,
+    onMoreEmojis: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showCustomEmojiDialog by remember { mutableStateOf(false) }
-
     val myCurrentEmoji = message.reactions.firstOrNull { it.isMine }?.emoji
-    val canEdit = message.canEdit()
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(28.dp),
+        color = cs.surfaceContainerHigh,
+        shadowElevation = 6.dp,
+        tonalElevation = 3.dp,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(bottom = 20.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!message.isDeleted) {
-                // Quick reaction bar: 5 common reactions + "+" custom picker
-                Row(
+            MessageEventType.QUICK_REACTIONS.forEach { emoji ->
+                val selected = emoji == myCurrentEmoji
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) cs.primaryContainer else Color.Transparent)
+                        .clickable { onReact(emoji) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    MessageEventType.QUICK_REACTIONS.forEach { emoji ->
-                        val selected = emoji == myCurrentEmoji
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) cs.primaryContainer else cs.surfaceContainerHigh
-                                )
-                                .clickable { onReact(emoji) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(emoji, fontSize = 22.sp)
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(cs.surfaceContainerHigh)
-                            .clickable { showCustomEmojiDialog = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = "More reactions",
-                            tint = cs.onSurfaceVariant
-                        )
-                    }
+                    Text(emoji, fontSize = 21.sp)
                 }
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-                Spacer(Modifier.height(4.dp))
             }
-
-            if (!message.isDeleted) {
-                ActionRow(Icons.AutoMirrored.Filled.Reply, "Reply", onClick = onReply)
-                ActionRow(Icons.AutoMirrored.Filled.Forward, "Forward", onClick = onForward)
-                if (canEdit) {
-                    ActionRow(Icons.Default.Edit, "Edit", onClick = onEdit)
-                }
-                ActionRow(Icons.Default.ContentCopy, "Copy", onClick = onCopy)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(cs.surfaceContainerHighest)
+                    .clickable(onClick = onMoreEmojis),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "More reactions",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
-            ActionRow(Icons.Default.Delete, "Delete", tint = cs.error, onClick = onDelete)
         }
     }
-
-    if (showCustomEmojiDialog) {
-        CustomEmojiDialog(
-            onDismiss = { showCustomEmojiDialog = false },
-            onPick = { emoji ->
-                showCustomEmojiDialog = false
-                onReact(emoji)
-            }
-        )
-    }
 }
 
 @Composable
-private fun ActionRow(
-    icon: ImageVector,
-    label: String,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(18.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
-    }
-}
-
-@Composable
-private fun CustomEmojiDialog(
+fun CustomEmojiDialog(
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
 ) {

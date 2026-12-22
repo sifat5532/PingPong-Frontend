@@ -34,8 +34,13 @@ object CryptoManager {
         synchronized(this) {
             if (::keyStore.isInitialized) return
             keyStore = DeviceKeyStore(context.applicationContext)
-            cachedKeyPair = keyStore.load()
         }
+    }
+
+    /** Pre-initializes native libsodium and loads the stored keypair off the main thread. */
+    fun warmUp() {
+        sodium
+        synchronized(this) { ensureLoaded() }
     }
 
     /** Generates a fresh Curve25519 keypair. Not persisted until [persistKeyPair] is called. */

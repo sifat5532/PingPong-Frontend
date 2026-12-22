@@ -6,6 +6,7 @@ import android.util.Log
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationInfoParser
+import com.sifat.pingpong.data.chat.MessageRepository
 import com.sifat.pingpong.data.crypto.CryptoManager
 import com.sifat.pingpong.data.device.DeviceRepository
 import com.sifat.pingpong.firebase.FcmTokenHelper
@@ -13,13 +14,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -258,17 +262,19 @@ object AuthRepository {
     }
 
     private suspend fun doLogin(identity: String, password: String): AuthResult {
-        val fcmToken = awaitFcmToken()?.trim()
+        // Fetch FCM token (bounded) in parallel with native libsodium loading + keypair generation.
+        val (fcmToken, keyPair) = coroutineScope {
+            val tokenDeferred = async { withTimeoutOrNull(10_000L) { awaitFcmToken() }?.trim() }
+            val keyPairDeferred = async { CryptoManager.generateKeyPair() }
+            tokenDeferred.await() to keyPairDeferred.await()
+        }
         if (fcmToken.isNullOrEmpty()) {
+            keyPair.clear()
             return AuthResult.Failure(
                 "Couldn't get a push-notification token. Check your internet connection and " +
                         "Google Play services, then try again."
             )
         }
-
-        // Generate a fresh libsodium X25519 keypair for this device login.
-        // Only persisted into encrypted Keystore storage after the server accepts login.
-        val keyPair = CryptoManager.generateKeyPair()
 
         val response = try {
             AuthApi.login(
@@ -319,17 +325,7 @@ object AuthRepository {
         }
         // ===== ADD UNTIL HERE =====
 
-        // ===== ADD FROM HERE =====
-        // Download all conversations + members + user profiles into SQLite BEFORE the session flips,
-        // so they are already there when the websocket connects and messages start arriving.
-        // Not fatal: if it fails, ConversationSync.syncIfNeeded() retries at the next app start.
-        if (!ConversationSync.syncAfterLogin(session)) {
-            Log.w(TAG, "Conversations were not synced at login")
-        }
-        // ===== ADD UNTIL HERE =====
-
-        // ===== ADD FROM HERE =====
-        // devices of my contacts + my other devices
+        // devices of my contacts + my other devices (from login response)
         try {
             val data = response.body?.optJSONObject("data")
             val contacts = data?.optJSONArray("conversationParticipantsDevices")
@@ -342,9 +338,18 @@ object AuthRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Couldn't save the devices", e)
         }
-        // ===== ADD UNTIL HERE =====
 
         _session.value = session
+
+        // Sync all conversations + members + user profiles asynchronously after switching to the
+        // main app so login navigation is immediate.
+        scope.launch {
+            if (ConversationSync.syncAfterLogin(session)) {
+                MessageRepository.syncAllPending()
+            } else {
+                Log.w(TAG, "Conversations were not synced at login")
+            }
+        }
         return AuthResult.Success
     }
 

@@ -6,6 +6,9 @@ import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.auth.Session
 import com.sifat.pingpong.data.local.LocalChatStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -60,19 +63,27 @@ object ConversationSync {
     private val syncMutex = Mutex()
     @Volatile private var lastSyncAtMillis = 0L
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
     /**
-     * Called by AuthRepository.doLogin BEFORE the session flips (the session isn't published yet,
-     * so the fresh access token is used directly). Returns false if it failed (not fatal).
+     * Called by AuthRepository.doLogin right after publishing the session.
+     * Returns false if it failed (not fatal).
      */
     suspend fun syncAfterLogin(session: Session): Boolean = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
-            val response = try {
-                ConversationSyncApi.getAll(session.accessToken)
-            } catch (e: IOException) {
-                Log.w(TAG, "Conversation sync failed (network)", e)
-                null
+        _isSyncing.value = true
+        try {
+            syncMutex.withLock {
+                val response = try {
+                    ConversationSyncApi.getAll(session.accessToken)
+                } catch (e: IOException) {
+                    Log.w(TAG, "Conversation sync failed (network)", e)
+                    null
+                }
+                response != null && store(session, response)
             }
-            response != null && store(session, response)
+        } finally {
+            _isSyncing.value = false
         }
     }
 
@@ -102,6 +113,7 @@ object ConversationSync {
     // ---------------------------------------------------------------------------------------
 
     private suspend fun store(session: Session, response: ApiResponse): Boolean {
+        if (AuthRepository.session.value?.deviceId != session.deviceId) return false
         if (!response.isSuccess) {
             Log.w(TAG, "Conversation sync: server answered ${response.status}")
             return false

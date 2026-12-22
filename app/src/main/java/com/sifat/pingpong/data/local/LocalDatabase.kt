@@ -22,7 +22,7 @@ object LocalDatabase {
 
     private const val TAG = "PingPongDb"
     private const val DB_NAME = "pingpong.db"
-    private const val DB_VERSION = 1 // same as "PRAGMA user_version = 1" in the schema file
+    private const val DB_VERSION = 2 // v2: v_chat_list picks latest message by timestamp, not null seq
     private const val SCHEMA_ASSET = "pingpong_schema_v1.sql"
 
     private lateinit var appContext: Context
@@ -129,7 +129,35 @@ object LocalDatabase {
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // Schema v1 only. Future migrations go here, e.g. if (oldVersion < 2) { ... }
+            if (oldVersion < 2) {
+                db.execSQL("DROP VIEW IF EXISTS v_chat_list")
+                db.execSQL(
+                    """
+                    CREATE VIEW v_chat_list AS
+                    SELECT
+                        c.*,
+                        lm.message_id   AS last_message_id,
+                        lm.kind         AS last_message_kind,
+                        lm.body         AS last_message_body,
+                        lm.sender_id    AS last_message_sender_id,
+                        lm.is_outgoing  AS last_message_is_outgoing,
+                        lm.deleted_at   AS last_message_deleted_at,
+                        COALESCE(lm.sent_at, lm.received_at, c.created_at, 0) AS last_activity_at,
+                        (SELECT COUNT(*) FROM messages u
+                          WHERE u.conversation_id = c.conversation_id
+                            AND u.is_outgoing = 0
+                            AND u.conversation_seq > c.last_read_seq
+                            AND u.hidden_at IS NULL
+                            AND u.deleted_at IS NULL) AS unread_count
+                    FROM conversations c
+                    LEFT JOIN messages lm ON lm.message_id = (
+                        SELECT m.message_id FROM messages m
+                         WHERE m.conversation_id = c.conversation_id AND m.hidden_at IS NULL
+                         ORDER BY COALESCE(m.sent_at, m.received_at) DESC, COALESCE(m.conversation_seq, 0) DESC, m.message_id DESC
+                         LIMIT 1)
+                    """.trimIndent()
+                )
+            }
         }
     }
 }

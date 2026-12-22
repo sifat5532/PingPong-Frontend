@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.sifat.pingpong.data.chat.Attachment
+import com.sifat.pingpong.data.media.MediaBitmapCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -39,6 +40,9 @@ object LocalMediaStore {
                 db.beginTransaction()
                 try {
                     items.forEach { a ->
+                        val reusedPath = if (a.localPath == null && !a.remoteId.isNullOrBlank()) {
+                            findExistingLocalPath(db, a.remoteId)
+                        } else null
                         val values = ContentValues().apply {
                             put("message_id", messageId)
                             put("position", a.position)
@@ -49,8 +53,8 @@ object LocalMediaStore {
                             put("remote_id", a.remoteId)
                             put("enc_key", a.key)
                             put("enc_header", a.header)
-                            put("local_path", a.localPath)
-                            put("transfer_state", a.state)
+                            put("local_path", reusedPath ?: a.localPath)
+                            put("transfer_state", if (reusedPath != null) "downloaded" else a.state)
                         }
                         db.insertWithOnConflict("attachments", null, values, SQLiteDatabase.CONFLICT_IGNORE)
                     }
@@ -98,11 +102,41 @@ object LocalMediaStore {
             if (localPath != null) put("local_path", localPath)
         })
 
-    /** Removes the files of a message deleted for everyone. Call while holding the LocalDatabase lock. */
+    suspend fun findLocalPathByRemoteId(remoteId: String): String? =
+        withContext(Dispatchers.IO) {
+            synchronized(LocalDatabase) { findExistingLocalPath(LocalDatabase.database(), remoteId) }
+        }
+
+    /** Removes the files of a message deleted for everyone when no other row references them. Call while holding the LocalDatabase lock. */
     internal fun deleteFor(db: SQLiteDatabase, messageId: Long) {
-        query(db, "m.message_id = ?", arrayOf(messageId.toString())).values.flatten()
-            .forEach { a -> a.localPath?.let { File(it).delete() } }
+        val attachments = query(db, "m.message_id = ?", arrayOf(messageId.toString())).values.flatten()
         db.delete("attachments", "message_id = ?", arrayOf(messageId.toString()))
+        attachments.forEach { a ->
+            val path = a.localPath ?: return@forEach
+            val stillReferenced = db.rawQuery(
+                "SELECT 1 FROM attachments WHERE local_path = ? LIMIT 1",
+                arrayOf(path)
+            ).use { c -> c.moveToFirst() }
+            if (!stillReferenced) {
+                MediaBitmapCache.evict(path)
+                File(path).delete()
+            }
+        }
+    }
+
+    private fun findExistingLocalPath(db: SQLiteDatabase, remoteId: String): String? {
+        db.rawQuery(
+            "SELECT local_path FROM attachments WHERE remote_id = ? AND local_path IS NOT NULL",
+            arrayOf(remoteId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val path = c.getString(0)
+                if (!path.isNullOrBlank() && File(path).let { it.exists() && it.length() > 0L }) {
+                    return path
+                }
+            }
+        }
+        return null
     }
 
     private suspend fun update(conversationId: Int, id: Long, values: ContentValues) {

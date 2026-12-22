@@ -276,7 +276,7 @@ FROM conversations c
 LEFT JOIN messages lm ON lm.message_id = (
     SELECT m.message_id FROM messages m
      WHERE m.conversation_id = c.conversation_id AND m.hidden_at IS NULL
-     ORDER BY COALESCE(m.conversation_seq, 9223372036854775807) DESC, m.message_id DESC
+     ORDER BY COALESCE(m.sent_at, m.received_at) DESC, COALESCE(m.conversation_seq, 0) DESC, m.message_id DESC
      LIMIT 1);
 
 -- ---------------------------------------------------------------------
@@ -300,4 +300,4 @@ CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN
     INSERT INTO messages_fts(docid, body) VALUES (NEW.message_id, NEW.body);
 END;
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

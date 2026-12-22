@@ -3,10 +3,14 @@ package com.sifat.pingpong.ui.conversation
 import android.text.format.DateUtils
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
@@ -22,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -38,6 +43,8 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
@@ -52,11 +59,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -125,6 +135,7 @@ fun ConversationScreen(
     var realMessages by remember(chatId) { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var initialScrollDone by remember(chatId) { mutableStateOf(false) }
     var lastMessageCount by remember(chatId) { mutableIntStateOf(0) }
+    var wasTyping by remember(chatId) { mutableStateOf(false) }
     var unreadBelowCount by remember(chatId) { mutableIntStateOf(0) }
     val latestMessages by rememberUpdatedState(realMessages)
 
@@ -150,8 +161,22 @@ fun ConversationScreen(
     var replyingTo by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
+    var customEmojiTarget by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var forwardingMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var deletingMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
+
+    val activeSelected = selectedMessage?.let { sel ->
+        realMessages.firstOrNull { it.eventId == sel.eventId } ?: sel
+    }
+    BackHandler(enabled = activeSelected != null) { selectedMessage = null }
+
+    val bubbleBounds = remember(chatId) { mutableMapOf<String, Pair<Float, Float>>() }
+    var selectedBubbleBounds by remember(chatId) { mutableStateOf<Pair<Float, Float>?>(null) }
+    var listBoxTopPx by remember(chatId) { mutableFloatStateOf(0f) }
+    var listBoxHeightPx by remember(chatId) { mutableFloatStateOf(0f) }
+    LaunchedEffect(activeSelected?.eventId) {
+        selectedBubbleBounds = activeSelected?.eventId?.let { bubbleBounds[it] }
+    }
 
     val listState = rememberLazyListState()
 
@@ -233,10 +258,15 @@ fun ConversationScreen(
         }
         val added = realMessages.size > lastMessageCount
         val lastIsMine = realMessages.lastOrNull()?.isMine == true
+        val typingStarted = liveChat.isTyping && !wasTyping
         lastMessageCount = realMessages.size
-        if (added && (lastIsMine || isNearBottom)) {
+        wasTyping = liveChat.isTyping
+        if ((added && (lastIsMine || isNearBottom)) || (typingStarted && isNearBottom)) {
             val target = realMessages.size + if (liveChat.isTyping) 1 else 0
-            if (target > 0) listState.animateScrollToItem(target - 1)
+            if (target > 0) {
+                if (isNearBottom) listState.animateScrollToItem(target - 1)
+                else listState.scrollToItem(target - 1)
+            }
         }
     }
 
@@ -342,31 +372,83 @@ fun ConversationScreen(
     }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ConversationTopBar(
-            chat = liveChat,
-            status = status,
-            peerPic = if (isGroup) groupPic else peerPic,
-            onBack = onBack,
-            isGroup = isGroup,
-            onAddMembers = onAddMembers,
-            onGroupInfo = onGroupInfo,
-            isLeft = isLeft,
-            onTitleClick = {
-                if (!isGroup) scope.launch { UserProfileRepository.peerOf(chatId)?.let(onViewProfile) }
-            }
-        )
+        if (activeSelected != null) {
+            SelectedMessageTopBar(
+                message = activeSelected,
+                isLeft = isLeft,
+                onClear = { selectedMessage = null },
+                onReply = {
+                    val msg = activeSelected
+                    selectedMessage = null
+                    editingMessage = null
+                    replyingTo = msg
+                },
+                onCopy = {
+                    val msg = activeSelected
+                    selectedMessage = null
+                    clipboard.setText(AnnotatedString(msg.body))
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                },
+                onForward = {
+                    val msg = activeSelected
+                    selectedMessage = null
+                    forwardingMessage = msg
+                },
+                onEdit = {
+                    val msg = activeSelected
+                    selectedMessage = null
+                    replyingTo = null
+                    editingMessage = msg
+                    draft = msg.body
+                },
+                onDelete = {
+                    val msg = activeSelected
+                    selectedMessage = null
+                    deletingMessage = msg
+                }
+            )
+        } else {
+            ConversationTopBar(
+                chat = liveChat,
+                status = status,
+                peerPic = if (isGroup) groupPic else peerPic,
+                onBack = onBack,
+                isGroup = isGroup,
+                onAddMembers = onAddMembers,
+                onGroupInfo = onGroupInfo,
+                isLeft = isLeft,
+                onTitleClick = {
+                    if (!isGroup) scope.launch { UserProfileRepository.peerOf(chatId)?.let(onViewProfile) }
+                }
+            )
+        }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .onGloballyPositioned { coords ->
+                    listBoxTopPx = coords.positionInRoot().y
+                    listBoxHeightPx = coords.size.height.toFloat()
+                }
+        ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(activeSelected != null) {
+                        if (activeSelected != null) {
+                            detectTapGestures { selectedMessage = null }
+                        }
+                    },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!isReal) {
                     item(key = "date") { DateChip("Today") }
                     itemsIndexed(dummyMessages, key = { _, m -> m.id }) { _, m ->
-                        DummyMessageBubble(m, Modifier.animateItem())
+                        DummyMessageBubble(m)
                     }
                 } else {
                     if (realMessages.isEmpty()) {
@@ -389,13 +471,22 @@ fun ConversationScreen(
                     ) { index, message ->
                         val prev = realMessages.getOrNull(index - 1)
                         val showDate = prev == null || !isSameDay(prev.sentAt, message.sentAt)
-                        Column(Modifier.animateItem()) {
+                        val isSelected = activeSelected?.eventId == message.eventId
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                        ) {
                             if (showDate) {
                                 DateChip(dateSeparatorLabel(message.sentAt))
                             }
                             SwipeToReplyWrapper(
                                 enabled = !isLeft && !message.isDeleted,
                                 onSwipeReply = {
+                                    selectedMessage = null
                                     editingMessage = null
                                     replyingTo = message
                                 }
@@ -403,7 +494,18 @@ fun ConversationScreen(
                                 RealMessageBubble(
                                     message = message,
                                     isGroup = isGroup,
+                                    isSelectionActive = activeSelected != null,
+                                    onTap = {
+                                        selectedMessage =
+                                            if (activeSelected?.eventId == message.eventId) null else message
+                                    },
                                     onLongClick = { selectedMessage = message },
+                                    onPositioned = { top, bottom ->
+                                        bubbleBounds[message.eventId] = top to bottom
+                                        if (activeSelected?.eventId == message.eventId) {
+                                            selectedBubbleBounds = top to bottom
+                                        }
+                                    },
                                     onReactionClick = { emoji ->
                                         if (!isLeft && !message.isDeleted) {
                                             scope.launch {
@@ -426,9 +528,50 @@ fun ConversationScreen(
                 }
                 if (liveChat.isTyping) {
                     item(key = "typing") {
-                        TypingBubble(typers = typers, modifier = Modifier.animateItem())
+                        TypingBubble(typers = typers)
                     }
                 }
+            }
+
+            // WhatsApp-style floating emoji reaction bar above the selected message (keeps IME open)
+            val sel = activeSelected
+            val bounds = selectedBubbleBounds
+            val selectedVisible by remember(sel?.eventId) {
+                derivedStateOf {
+                    val id = sel?.eventId ?: return@derivedStateOf false
+                    listState.layoutInfo.visibleItemsInfo.any { it.key == id }
+                }
+            }
+            if (sel != null && !sel.isDeleted && !isLeft && selectedVisible && bounds != null && listBoxHeightPx > 0f) {
+                val density = LocalDensity.current
+                val barHeightPx = with(density) { 50.dp.toPx() }
+                val gapPx = with(density) { 8.dp.toPx() }
+                val topRel = bounds.first - listBoxTopPx
+                val bottomRel = bounds.second - listBoxTopPx
+                val preferredY = topRel - barHeightPx - gapPx
+                val maxY = (listBoxHeightPx - barHeightPx - gapPx).coerceAtLeast(gapPx)
+                val barY = if (preferredY >= gapPx) preferredY else (bottomRel + gapPx).coerceAtMost(maxY)
+
+                EmojiReactionBar(
+                    message = sel,
+                    onReact = { emoji ->
+                        selectedMessage = null
+                        scope.launch {
+                            val res = MessageRepository.sendReaction(chatId, sel.eventId, emoji)
+                            if (res is SendMessageResult.Failure) {
+                                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onMoreEmojis = {
+                        selectedMessage = null
+                        customEmojiTarget = sel
+                    },
+                    modifier = Modifier
+                        .align(if (sel.isMine) Alignment.TopEnd else Alignment.TopStart)
+                        .padding(horizontal = 12.dp)
+                        .offset { IntOffset(0, barY.roundToInt()) }
+                )
             }
 
             // Floating scroll-to-bottom button (with unread badge when scrolled up)
@@ -497,13 +640,11 @@ fun ConversationScreen(
         }
     }
 
-    // ---- Long-press message actions + reaction bar ----
-    selectedMessage?.let { msg ->
-        MessageActionsSheet(
-            message = msg,
-            onDismiss = { selectedMessage = null },
-            onReact = { emoji ->
-                selectedMessage = null
+    customEmojiTarget?.let { msg ->
+        CustomEmojiDialog(
+            onDismiss = { customEmojiTarget = null },
+            onPick = { emoji ->
+                customEmojiTarget = null
                 if (!isLeft) {
                     scope.launch {
                         val res = MessageRepository.sendReaction(chatId, msg.eventId, emoji)
@@ -512,30 +653,6 @@ fun ConversationScreen(
                         }
                     }
                 }
-            },
-            onReply = {
-                selectedMessage = null
-                editingMessage = null
-                replyingTo = msg
-            },
-            onForward = {
-                selectedMessage = null
-                forwardingMessage = msg
-            },
-            onEdit = {
-                selectedMessage = null
-                replyingTo = null
-                editingMessage = msg
-                draft = msg.body
-            },
-            onCopy = {
-                selectedMessage = null
-                clipboard.setText(AnnotatedString(msg.body))
-                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-            },
-            onDelete = {
-                selectedMessage = null
-                deletingMessage = msg
             }
         )
     }
@@ -597,6 +714,7 @@ private fun SwipeToReplyWrapper(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val currentOnSwipeReply by rememberUpdatedState(onSwipeReply)
     val maxDragPx = with(density) { 80.dp.toPx() }
     val triggerPx = with(density) { 56.dp.toPx() }
     val offsetX = remember { Animatable(0f) }
@@ -611,7 +729,7 @@ private fun SwipeToReplyWrapper(
                     detectHorizontalDragGestures(
                         onDragStart = { triggered = false },
                         onDragEnd = {
-                            if (offsetX.value >= triggerPx) onSwipeReply()
+                            if (offsetX.value >= triggerPx) currentOnSwipeReply()
                             scope.launch { offsetX.animateTo(0f, spring(stiffness = 500f)) }
                         },
                         onDragCancel = {
@@ -678,7 +796,10 @@ private val senderPalette = listOf(
 private fun RealMessageBubble(
     message: ChatMessage,
     isGroup: Boolean,
+    isSelectionActive: Boolean,
+    onTap: () -> Unit,
     onLongClick: () -> Unit,
+    onPositioned: (Float, Float) -> Unit,
     onReactionClick: (String) -> Unit,
     onRetryClick: () -> Unit,
 ) {
@@ -711,9 +832,13 @@ private fun RealMessageBubble(
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
                     .widthIn(min = 64.dp, max = 300.dp)
+                    .onGloballyPositioned { coords ->
+                        val top = coords.positionInRoot().y
+                        onPositioned(top, top + coords.size.height)
+                    }
                     .clip(RoundedCornerShape(20.dp))
                     .combinedClickable(
-                        onClick = {},
+                        onClick = onTap,
                         onLongClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onLongClick()
@@ -827,7 +952,8 @@ private fun RealMessageBubble(
                                 conversationId = message.conversationId,
                                 attachments = message.attachments,
                                 textColor = textColor,
-                                onLongClick = onLongClick
+                                onLongClick = onLongClick,
+                                onTapOverride = if (isSelectionActive) onTap else null
                             )
                         }
                         if (message.body.isNotBlank()) {
@@ -946,7 +1072,11 @@ private fun MessageComposer(
             .background(cs.background)
             .then(modifier)
     ) {
-        AnimatedVisibility(visible = replyingTo != null || editingMessage != null) {
+        AnimatedVisibility(
+            visible = replyingTo != null || editingMessage != null,
+            enter = expandVertically(tween(140)) + fadeIn(tween(140)),
+            exit = ExitTransition.None
+        ) {
             val isEditing = editingMessage != null
             val title = if (isEditing) "Editing message"
             else "Replying to ${replyingTo?.let { if (it.isMine) "yourself" else it.senderName.trim().substringBefore(' ') } ?: ""}"
@@ -1041,6 +1171,63 @@ private fun MessageComposer(
 // ---------------------------------------------------------------------------------------
 // Shared UI pieces & helpers
 // ---------------------------------------------------------------------------------------
+
+@Composable
+private fun SelectedMessageTopBar(
+    message: ChatMessage,
+    isLeft: Boolean,
+    onClear: () -> Unit,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onForward: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(color = cs.surface, shadowElevation = 3.dp) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClear) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel selection")
+            }
+            Text(
+                "1",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 4.dp)
+            )
+            Spacer(Modifier.weight(1f))
+            if (!message.isDeleted && !isLeft) {
+                IconButton(onClick = onReply) {
+                    Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply")
+                }
+            }
+            if (!message.isDeleted && message.body.isNotBlank()) {
+                IconButton(onClick = onCopy) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy")
+                }
+            }
+            if (!message.isDeleted) {
+                IconButton(onClick = onForward) {
+                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward")
+                }
+            }
+            if (!isLeft && message.canEdit()) {
+                IconButton(onClick = onEdit) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit")
+                }
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "Delete")
+            }
+        }
+    }
+}
 
 @Composable
 private fun ConversationTopBar(
