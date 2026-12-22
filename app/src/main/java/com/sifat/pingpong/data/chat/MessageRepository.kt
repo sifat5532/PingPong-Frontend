@@ -19,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -666,9 +667,9 @@ object MessageRepository {
         eventId: String,
         payload: EncryptedMessagePayload,
         useTempOpen: Boolean,
-    ): RawSendResult {
+    ): RawSendResult = withContext(Dispatchers.IO) {
         val session = AuthRepository.session.value
-            ?: return RawSendResult(false, error = "Not logged in")
+            ?: return@withContext RawSendResult(false, error = "Not logged in")
 
         // Ensure we have recipient devices (refresh from server once if empty)
         var devices = LocalMessageStore.recipientDevicesFor(conversationId, session.deviceId)
@@ -677,7 +678,7 @@ object MessageRepository {
             devices = LocalMessageStore.recipientDevicesFor(conversationId, session.deviceId)
         }
         if (devices.isEmpty()) {
-            return RawSendResult(false, error = "No recipient devices found")
+            return@withContext RawSendResult(false, error = "No recipient devices found")
         }
 
         val plaintextJson = payload.toJson().toString()
@@ -691,7 +692,7 @@ object MessageRepository {
             )
         }
         if (recipientsArray.length() == 0) {
-            return RawSendResult(
+            return@withContext RawSendResult(
                 false,
                 error = "Recipient has no compatible encryption key. Ask them to log in again."
             )
@@ -706,24 +707,24 @@ object MessageRepository {
             ConversationSession.withTemporaryOpen(conversationId) {
                 WebSocketManager.request("message:send", body)
             }.getOrElse {
-                return RawSendResult(false, error = it.message ?: "Not connected")
+                return@withContext RawSendResult(false, error = it.message ?: "Not connected")
             }
         } else {
             WebSocketManager.request("message:send", body)
         }
 
         if (!wsResult.success) {
-            return RawSendResult(false, error = wsResult.error ?: "Couldn't send message")
+            return@withContext RawSendResult(false, error = wsResult.error ?: "Couldn't send message")
         }
-        val data = wsResult.data ?: return RawSendResult(false, error = "Unexpected server response")
+        val data = wsResult.data ?: return@withContext RawSendResult(false, error = "Unexpected server response")
         if (!data.optBoolean("sent", false)) {
-            return RawSendResult(
+            return@withContext RawSendResult(
                 false,
                 error = data.optString("message").takeIf { it.isNotBlank() } ?: "Couldn't send message"
             )
         }
         val seq = data.optLong("seq_num", -1L).takeIf { it > 0L }
-        return RawSendResult(true, seqNum = seq)
+        RawSendResult(true, seqNum = seq)
     }
 
     private suspend fun fetchAndSaveParticipants(conversationId: Int, myUserId: Int) {
