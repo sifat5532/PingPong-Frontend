@@ -637,6 +637,7 @@ fun ConversationScreen(
                     item(key = "typing") {
                         TypingBubble(
                             typers = typers,
+                            isGroup = isGroup,
                             modifier = Modifier.animateItem(
                                 fadeInSpec = tween(durationMillis = 160),
                                 placementSpec = spring(
@@ -1469,15 +1470,20 @@ private fun DummyMessageBubble(message: Message, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun TypingBubble(typers: List<AvatarInfo>, modifier: Modifier = Modifier) {
+private fun TypingBubble(
+    typers: List<AvatarInfo>,
+    isGroup: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val cs = MaterialTheme.colorScheme
     val transition = rememberInfiniteTransition(label = "typing")
-    val shown = typers.take(3)
-    val avatarSize = 28.dp
-    val step = 18.dp
+    val bouncePx = with(LocalDensity.current) { 2.5.dp.toPx() }
+    val shown = if (isGroup) typers.take(3) else emptyList()
+    val avatarSize = 20.dp
+    val step = 13.dp
 
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-        Row(verticalAlignment = Alignment.Bottom) {
+    Box(modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.CenterStart) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             if (shown.isNotEmpty()) {
                 Box(Modifier.width(avatarSize + step * (shown.size - 1))) {
                     shown.forEachIndexed { index, user ->
@@ -1487,32 +1493,36 @@ private fun TypingBubble(typers: List<AvatarInfo>, modifier: Modifier = Modifier
                             size = avatarSize,
                             modifier = Modifier
                                 .offset(x = step * index)
-                                .border(2.dp, cs.background, CircleShape)
+                                .border(1.5.dp, cs.background, CircleShape)
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
             }
-            Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(22.dp)) {
+            Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(16.dp)) {
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     repeat(3) { index ->
-                        val dotAlpha by transition.animateFloat(
-                            initialValue = 0.3f,
+                        val pulse by transition.animateFloat(
+                            initialValue = 0f,
                             targetValue = 1f,
                             animationSpec = infiniteRepeatable(
-                                animation = tween(500),
+                                animation = tween(460, easing = FastOutSlowInEasing),
                                 repeatMode = RepeatMode.Reverse,
-                                initialStartOffset = StartOffset(index * 150)
+                                initialStartOffset = StartOffset(index * 140)
                             ),
                             label = "dot$index"
                         )
                         Box(
                             Modifier
-                                .size(8.dp)
-                                .graphicsLayer { alpha = dotAlpha }
+                                .size(5.dp)
+                                .graphicsLayer {
+                                    alpha = 0.35f + 0.65f * pulse
+                                    translationY = -bouncePx * pulse
+                                }
                                 .clip(CircleShape)
                                 .background(cs.onSurfaceVariant)
                         )
