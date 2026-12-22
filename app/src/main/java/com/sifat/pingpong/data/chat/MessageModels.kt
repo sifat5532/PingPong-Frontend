@@ -1,6 +1,7 @@
 package com.sifat.pingpong.data.chat
 
 import com.sifat.pingpong.ui.model.MessageStatus
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -12,6 +13,7 @@ object MessageEventType {
     const val FORWARD = "forward"
     const val DELETE = "delete" // delete for everyone
     const val EDIT = "edit"
+    const val MEDIA = "media" // photos / files
 
     const val EDIT_WINDOW_MS = 10L * 60L * 1000L // 10 minutes
     val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢")
@@ -27,6 +29,7 @@ data class EncryptedMessagePayload(
     val sentAt: Long = System.currentTimeMillis(),
     val replyPreview: String? = null,
     val isForwarded: Boolean = false,
+    val attachments: List<MediaRef> = emptyList(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type)
@@ -35,6 +38,9 @@ data class EncryptedMessagePayload(
         put("sent_at", sentAt)
         if (!replyPreview.isNullOrBlank()) put("reply_preview", replyPreview)
         if (isForwarded) put("is_forwarded", true)
+        if (attachments.isNotEmpty()) {
+            put("attachments", JSONArray(attachments.map { it.toJson() }))
+        }
     }
 
     companion object {
@@ -56,12 +62,56 @@ data class EncryptedMessagePayload(
                 sentAt = sentAt,
                 replyPreview = replyPreview,
                 isForwarded = isForwarded,
+                attachments = MediaRef.listFrom(o.optJSONArray("attachments")),
             )
         } catch (_: JSONException) {
             null
         }
     }
 }
+
+/** What the receiver needs to fetch and decrypt one file. Travels only inside the E2EE payload. */
+data class MediaRef(
+    val remoteId: String,
+    val key: String,
+    val header: String,
+    val name: String,
+    val mime: String,
+    val size: Long,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("remote_id", remoteId).put("key", key).put("header", header)
+        .put("name", name).put("mime", mime).put("size", size)
+
+    companion object {
+        fun listFrom(array: JSONArray?): List<MediaRef> = buildList {
+            for (i in 0 until (array?.length() ?: 0)) {
+                val o = array?.optJSONObject(i) ?: continue
+                add(
+                    MediaRef(
+                        o.optString("remote_id"), o.optString("key"), o.optString("header"),
+                        o.optString("name"), o.optString("mime"), o.optLong("size")
+                    )
+                )
+            }
+        }
+    }
+}
+
+/** One row of the local `attachments` table. */
+data class Attachment(
+    val id: Long,
+    val position: Int,
+    val mediaType: String, // image | video | audio | file
+    val mimeType: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val remoteId: String?,
+    val key: ByteArray?,
+    val header: ByteArray?,
+    val localPath: String?,
+    val state: String, // pending | uploading | uploaded | downloading | downloaded | failed
+)
 
 data class MessageReactionSummary(
     val emoji: String,
@@ -90,6 +140,7 @@ data class ChatMessage(
     val editedAt: Long?,
     val deletedAt: Long?,
     val reactions: List<MessageReactionSummary> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
 ) {
     val isDeleted: Boolean get() = deletedAt != null
     val isEdited: Boolean get() = editedAt != null

@@ -99,6 +99,7 @@ object LocalMessageStore {
                 synchronized(LocalDatabase) {
                     val db = LocalDatabase.database()
                     val reactionsByMsg = loadReactionsMap(db, conversationId, myUserId)
+                    val attachmentsByMsg = LocalMediaStore.forConversation(db, conversationId)
                     val list = mutableListOf<ChatMessage>()
                     db.rawQuery(
                         """
@@ -184,6 +185,7 @@ object LocalMessageStore {
                                     editedAt = if (c.isNull(13)) null else c.getLong(13),
                                     deletedAt = if (c.isNull(14)) null else c.getLong(14),
                                     reactions = reactionsByMsg[localId].orEmpty(),
+                                    attachments = attachmentsByMsg[localId].orEmpty(),
                                 )
                             )
                         }
@@ -511,6 +513,7 @@ object LocalMessageStore {
                 put("deleted_by", senderId)
             }
             db.delete("message_reactions", "message_id = ?", arrayOf(row.first.toString()))
+            LocalMediaStore.deleteFor(db, row.first)
             db.update("messages", values, "message_id = ?", arrayOf(row.first.toString())) > 0
         }
         if (updated) emitChange(conversationId)
@@ -777,7 +780,10 @@ object LocalMessageStore {
                 val list = mutableListOf<NotificationMessageLine>()
                 LocalDatabase.database().rawQuery(
                     """
-                    SELECT m.sender_id, u.name, u.profile_pic, m.body,
+                    SELECT m.sender_id, u.name, u.profile_pic,
+                           CASE WHEN IFNULL(m.body, '') <> '' OR m.kind = 'text' THEN m.body
+                                WHEN m.kind = 'image' THEN '📷 Photo'
+                                ELSE '📎 File' END,
                            COALESCE(m.sent_at, m.received_at)
                       FROM messages m
                       JOIN conversations c ON c.conversation_id = m.conversation_id
@@ -906,7 +912,7 @@ object LocalMessageStore {
         null
     }
 
-    private fun emitChange(conversationId: Int) {
+    internal fun emitChange(conversationId: Int) {
         _changes.tryEmit(conversationId)
         LocalChatStore.notifyChanged()
     }

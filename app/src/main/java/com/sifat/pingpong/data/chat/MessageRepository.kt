@@ -5,8 +5,10 @@ import android.util.Log
 import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.crypto.CryptoManager
 import com.sifat.pingpong.data.local.LocalChatStore
+import com.sifat.pingpong.data.local.LocalMediaStore
 import com.sifat.pingpong.data.local.LocalMessageStore
 import com.sifat.pingpong.data.local.ReceiptWatermark
+import com.sifat.pingpong.data.media.MediaRepository
 import com.sifat.pingpong.data.ws.WebSocketManager
 import com.sifat.pingpong.data.ws.WsEvent
 import com.sifat.pingpong.data.ws.WsState
@@ -182,7 +184,8 @@ object MessageRepository {
 
         val eventId = UUID.randomUUID().toString()
         val sentAt = System.currentTimeMillis()
-        val preview = (if (replyTo.isDeleted) "This message was deleted" else replyTo.body).take(120)
+        val preview = (if (replyTo.isDeleted) "This message was deleted"
+        else replyTo.body.ifBlank { "📎 Attachment" }).take(120)
         LocalMessageStore.saveOutgoingMessage(
             eventId = eventId,
             conversationId = conversationId,
@@ -349,6 +352,10 @@ object MessageRepository {
     suspend fun retryMessage(conversationId: Int, eventId: String): SendMessageResult {
         val ref = LocalMessageStore.findMessageByEventId(conversationId, eventId)
             ?: return SendMessageResult.Failure("Message not found")
+        val context = appContext
+        if (context != null && LocalMediaStore.forMessage(conversationId, eventId).isNotEmpty()) {
+            return MediaRepository.retry(context, conversationId, eventId)
+        }
         LocalMessageStore.markMessageSending(eventId, conversationId)
         val payload = EncryptedMessagePayload(
             type = if (ref.isForwarded) MessageEventType.FORWARD else MessageEventType.NEW_MESSAGE,
@@ -358,6 +365,13 @@ object MessageRepository {
         )
         return encryptAndSendVisible(conversationId, eventId, payload, useTempOpen = false)
     }
+
+    /** Used by MediaRepository after the upload. Temp-open: the user may have left the chat meanwhile. */
+    internal suspend fun sendMediaPayload(
+        conversationId: Int,
+        eventId: String,
+        payload: EncryptedMessagePayload,
+    ): SendMessageResult = encryptAndSendVisible(conversationId, eventId, payload, useTempOpen = true)
 
     // ---------------------------------------------------------------------------------------
     // Incoming WS events
@@ -543,6 +557,26 @@ object MessageRepository {
                     isForwarded = payload.isForwarded,
                     sentAt = payload.sentAt,
                     markRead = false, // true seen: only marked when actually visible in viewport
+                )
+                ProcessOutcome(ackable = true, shouldNotify = inserted && isFromOther && !isOpen)
+            }
+            MessageEventType.MEDIA -> {
+                val inserted = LocalMessageStore.saveIncomingMessage(
+                    eventId = eventId,
+                    conversationId = conversationId,
+                    seqNum = seqNum,
+                    senderId = senderId,
+                    senderDeviceId = senderDeviceId,
+                    myUserId = session.userId,
+                    body = payload.message,
+                    replyToEventId = null,
+                    replyPreview = null,
+                    isForwarded = payload.isForwarded,
+                    sentAt = payload.sentAt,
+                    markRead = false,
+                )
+                LocalMediaStore.insert(
+                    conversationId, eventId, senderId, MediaRepository.toAttachments(payload.attachments)
                 )
                 ProcessOutcome(ackable = true, shouldNotify = inserted && isFromOther && !isOpen)
             }

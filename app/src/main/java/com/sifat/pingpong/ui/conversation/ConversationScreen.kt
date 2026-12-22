@@ -1,7 +1,10 @@
 package com.sifat.pingpong.ui.conversation
 
 import android.text.format.DateUtils
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -75,6 +78,7 @@ import com.sifat.pingpong.data.image.AvatarKind
 import com.sifat.pingpong.data.local.AvatarInfo
 import com.sifat.pingpong.data.local.LocalChatStore
 import com.sifat.pingpong.data.local.LocalMessageStore
+import com.sifat.pingpong.data.media.MediaRepository
 import com.sifat.pingpong.data.profile.UserProfileRepository
 import com.sifat.pingpong.ui.components.Avatar
 import com.sifat.pingpong.ui.components.MessageTicks
@@ -296,6 +300,46 @@ fun ConversationScreen(
         }
     }
 
+    // ---- attach files: pick, confirm with an optional caption, send ----
+    var pickedFiles by remember(chatId) { mutableStateOf<List<Uri>>(emptyList()) }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.size > MediaRepository.MAX_FILES) {
+            Toast.makeText(context, "You can send up to 5 files at once", Toast.LENGTH_SHORT).show()
+        }
+        pickedFiles = uris.take(MediaRepository.MAX_FILES)
+    }
+    if (pickedFiles.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pickedFiles = emptyList() },
+            title = { Text(if (pickedFiles.size == 1) "Send 1 file?" else "Send ${pickedFiles.size} files?") },
+            text = {
+                TextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("Caption (optional)") },
+                    maxLines = 4
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uris = pickedFiles
+                    val caption = draft
+                    pickedFiles = emptyList()
+                    draft = ""
+                    scope.launch {
+                        val res = MediaRepository.send(context, chatId, uris, caption)
+                        if (res is SendMessageResult.Failure) {
+                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("Send") }
+            },
+            dismissButton = { TextButton(onClick = { pickedFiles = emptyList() }) { Text("Cancel") } }
+        )
+    }
+
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ConversationTopBar(
             chat = liveChat,
@@ -437,6 +481,9 @@ fun ConversationScreen(
                 draft = draft,
                 onDraftChange = { draft = it },
                 onSend = sendAction,
+                onAttach = {
+                    if (isReal && editingMessage == null) filePicker.launch(arrayOf("*/*"))
+                },
                 replyingTo = replyingTo,
                 onCancelReply = { replyingTo = null },
                 editingMessage = editingMessage,
@@ -508,7 +555,11 @@ fun ConversationScreen(
             onSelectConversation = { targetChat ->
                 forwardingMessage = null
                 scope.launch {
-                    val res = MessageRepository.sendForward(targetChat.id, msg.body)
+                    val res = if (msg.attachments.isEmpty()) {
+                        MessageRepository.sendForward(targetChat.id, msg.body)
+                    } else {
+                        MediaRepository.forward(context, targetChat.id, msg)
+                    }
                     val toastText = when (res) {
                         SendMessageResult.Sent -> "Forwarded to ${targetChat.name}"
                         is SendMessageResult.Failure -> res.message
@@ -758,11 +809,21 @@ private fun RealMessageBubble(
                             )
                         }
                     } else {
-                        Text(
-                            message.body,
-                            color = textColor,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
+                        if (message.attachments.isNotEmpty()) {
+                            AttachmentsContent(
+                                conversationId = message.conversationId,
+                                attachments = message.attachments,
+                                textColor = textColor,
+                                onLongClick = onLongClick
+                            )
+                        }
+                        if (message.body.isNotBlank()) {
+                            Text(
+                                message.body,
+                                color = textColor,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
                     }
 
                     // Metadata row: edited + time + ticks
@@ -855,6 +916,7 @@ private fun MessageComposer(
     draft: String,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onAttach: () -> Unit,
     replyingTo: ChatMessage?,
     onCancelReply: () -> Unit,
     editingMessage: ChatMessage?,
@@ -876,7 +938,7 @@ private fun MessageComposer(
             val title = if (isEditing) "Editing message"
             else "Replying to ${replyingTo?.let { if (it.isMine) "yourself" else it.senderName.trim().substringBefore(' ') } ?: ""}"
             val preview = if (isEditing) editingMessage?.body.orEmpty()
-            else replyingTo?.body.orEmpty()
+            else replyingTo?.body?.ifBlank { "📎 Attachment" }.orEmpty()
             Surface(
                 color = cs.surfaceContainer,
                 shape = RoundedCornerShape(14.dp),
@@ -933,7 +995,11 @@ private fun MessageComposer(
                 onValueChange = onDraftChange,
                 modifier = Modifier.weight(1f),
                 placeholder = { Text(if (editingMessage != null) "Edit message" else "Message") },
-                leadingIcon = { Icon(Icons.Default.AttachFile, "Attach") },
+                leadingIcon = {
+                    IconButton(onClick = onAttach, enabled = editingMessage == null) {
+                        Icon(Icons.Default.AttachFile, "Attach")
+                    }
+                },
                 maxLines = 5,
                 shape = RoundedCornerShape(26.dp),
                 colors = TextFieldDefaults.colors(

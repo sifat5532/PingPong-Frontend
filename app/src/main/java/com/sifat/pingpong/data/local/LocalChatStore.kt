@@ -798,7 +798,10 @@ private fun readPending(db: SQLiteDatabase): MutableSet<Int> =
                            v.name,                   -- 2 (group name)
                            u.name,                   -- 3 (the other person's name)
                            v.last_message_id,        -- 4
-                           v.last_message_body,      -- 5
+                           CASE WHEN IFNULL(v.last_message_body, '') <> '' OR v.last_message_kind = 'text'
+                                  THEN v.last_message_body
+                                WHEN v.last_message_kind = 'image' THEN '📷 Photo'
+                                ELSE '📎 File' END,      -- 5
                            v.last_message_deleted_at,-- 6
                            v.last_activity_at,       -- 7
                            v.unread_count,           -- 8
