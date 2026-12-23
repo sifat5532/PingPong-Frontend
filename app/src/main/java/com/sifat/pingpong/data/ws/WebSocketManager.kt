@@ -87,6 +87,7 @@ object WebSocketManager {
     private var backgroundJob: Job? = null       // main thread only
 
     private val foreground = MutableStateFlow(false)
+    private val keepAlive = MutableStateFlow(false) // true during a call, even in the background
 
     private val _state = MutableStateFlow(WsState.DISCONNECTED)
     val state: StateFlow<WsState> = _state.asStateFlow()
@@ -107,7 +108,7 @@ object WebSocketManager {
             started = true
         }
         scope.launch {
-            combine(AuthRepository.session, foreground) { session, fg -> session to fg }
+            combine(AuthRepository.session, foreground, keepAlive) { session, fg, keep -> session to (fg || keep) }
                 .collect { (session, fg) -> reconcile(session, fg) }
         }
     }
@@ -126,6 +127,13 @@ object WebSocketManager {
             foreground.value = false
         }
     }
+
+    /** CallManager sets this so the socket isn't closed while a call is running. */
+    fun setKeepAlive(keep: Boolean) {
+        keepAlive.value = keep
+    }
+
+    private fun shouldRun(): Boolean = foreground.value || keepAlive.value
 
     /** Sends a backend "request" and waits for its "response". Never throws. */
     suspend fun request(event: String, data: JSONObject = JSONObject(), timeoutMs: Long = 10_000): WsResponse {
@@ -223,7 +231,7 @@ object WebSocketManager {
                     val session = AuthRepository.session.value
                     when {
                         socket != null -> Unit
-                        !foreground.value || session == null -> Unit
+                        !shouldRun() || session == null -> Unit
                         !isTokenValid(session) -> refreshTokenThenConnect(session.accessToken)
                         else -> connect(session)
                     }
@@ -246,8 +254,7 @@ object WebSocketManager {
             refreshJob = scope.launch {
                 when (AuthRepository.refreshAccessToken(staleAccessToken)) {
                     // reconcile() is safe to call twice: it only connects when nothing is connected/connecting
-                    RefreshResult.REFRESHED -> reconcile(AuthRepository.session.value, foreground.value)
-                    // session is now null, the session flow makes reconcile() disconnect
+                    RefreshResult.REFRESHED -> reconcile(AuthRepository.session.value, shouldRun())                    // session is now null, the session flow makes reconcile() disconnect
                     RefreshResult.SESSION_ENDED -> Log.w(TAG, "Session ended, the user has to log in again")
                     // network / server problem: try again with backoff
                     RefreshResult.FAILED -> scheduleReconnect()

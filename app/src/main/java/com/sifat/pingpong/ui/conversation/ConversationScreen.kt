@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sifat.pingpong.ui.calls.rememberCallStarter
 import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.chat.ChatMessage
 import com.sifat.pingpong.data.chat.ConversationSession
@@ -1369,6 +1370,7 @@ private fun ConversationTopBar(
 ) {
     val cs = MaterialTheme.colorScheme
     val highlight = chat.isTyping || chat.isOnline
+    val startCall = rememberCallStarter()
     Surface(color = cs.surface, shadowElevation = 3.dp) {
         Row(
             Modifier.statusBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp),
@@ -1408,8 +1410,8 @@ private fun ConversationTopBar(
                     IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, "Group info") }
                 }
             } else {
-                IconButton(onClick = { /* TODO voice call */ }) { Icon(Icons.Default.Call, "Voice call") }
-                IconButton(onClick = { /* TODO video call */ }) { Icon(Icons.Default.Videocam, "Video call") }
+                IconButton(onClick = { startCall(chat.id, chat.name, peerPic, false) }) { Icon(Icons.Default.Call, "Voice call") }
+                IconButton(onClick = { startCall(chat.id, chat.name, peerPic, true) }) { Icon(Icons.Default.Videocam, "Video call") }
             }
         }
     }

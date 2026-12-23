@@ -63,6 +63,7 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
     implementation(libs.okhttp)
+    implementation(libs.webrtc)
     implementation(libs.lazysodium.android) {
         artifact {
             type = "aar"

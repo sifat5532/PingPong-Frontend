@@ -48,6 +48,7 @@ import com.sifat.pingpong.data.chat.StartConversationResult            // <-- AD
 import com.sifat.pingpong.data.local.LocalMessageStore
 import com.sifat.pingpong.data.profile.UserProfileRepository
 import com.sifat.pingpong.notifications.MessageNotifications
+import com.sifat.pingpong.ui.calls.CallScreen
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
@@ -373,6 +374,9 @@ fun PingPongApp(
             UserProfileScreen(userId = shownId, onBack = { viewedUserId = 0 })
         }
         // ===== ADD UNTIL HERE =====
+
+        // the call screen (incoming / outgoing / running), above everything. Must stay LAST.
+        CallScreen()
     }   // <- this closes the Box (already exists)
 }
 

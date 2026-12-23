@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -23,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.sifat.pingpong.data.auth.AuthRepository
+import com.sifat.pingpong.data.call.CallManager
+import com.sifat.pingpong.data.call.CallStage
 import com.sifat.pingpong.data.chat.ConversationSession
 import com.sifat.pingpong.data.chat.ConversationSync   // <-- ADD
 import com.sifat.pingpong.data.chat.ConversationInfoRepository   // <-- ADD
@@ -34,6 +37,7 @@ import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
 import com.sifat.pingpong.notifications.AppNotifications
+import com.sifat.pingpong.notifications.CallNotifications
 import com.sifat.pingpong.notifications.MessageNotifications
 import com.sifat.pingpong.ui.auth.AuthFlow
 import com.sifat.pingpong.ui.PingPongApp
@@ -73,7 +77,22 @@ class MainActivity : ComponentActivity() {
         ConversationInfoRepository.start(applicationContext)   // <-- ADD (also BEFORE WebSocketManager.start())
         DeviceRepository.start()                               // <-- ADD
         MessageRepository.start(applicationContext)            // <-- ADD (also BEFORE WebSocketManager.start())
+        CallManager.start(applicationContext)                  // also BEFORE WebSocketManager.start()
         WebSocketManager.start()
+
+        // show the call above the lock screen, only while there is a call
+        lifecycleScope.launch {
+            CallManager.state.collect { call ->
+                val inCall = call != null && call.stage != CallStage.ENDED
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    setShowWhenLocked(inCall)
+                    setTurnScreenOn(inCall)
+                }
+                // video call: don't let the screen sleep
+                if (inCall && call?.isVideo == true) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
 
         handleNotificationIntent(intent)
 
@@ -148,6 +167,26 @@ class MainActivity : ComponentActivity() {
             MessageNotifications.requestOpenConversation(convId)
             intent?.removeExtra(AppNotifications.EXTRA_CONVERSATION_ID)
         }
+        handleCallIntent(intent)
+    }
+
+    // opened from the ringing notification (tap, full screen or "Answer")
+    private fun handleCallIntent(intent: android.content.Intent?) {
+        val callId = intent?.getStringExtra(CallNotifications.EXTRA_CALL_ID) ?: return
+        // reopening from recents gives the old intent again, ignore it
+        if (intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+
+        CallManager.onIncoming(
+            callId = callId,
+            conversationId = intent.getIntExtra(CallNotifications.EXTRA_CALL_CONVERSATION, -1),
+            callerId = null,
+            callerName = intent.getStringExtra(CallNotifications.EXTRA_CALL_NAME) ?: "PingPong",
+            callerPic = null,
+            isVideo = intent.getBooleanExtra(CallNotifications.EXTRA_CALL_VIDEO, false),
+            sdp = null, // comes over the websocket (call:pending)
+        )
+        if (intent.getBooleanExtra(CallNotifications.EXTRA_CALL_ANSWER, false)) CallManager.requestAnswer()
+        intent.removeExtra(CallNotifications.EXTRA_CALL_ID)
     }
 
     override fun onStart() {
