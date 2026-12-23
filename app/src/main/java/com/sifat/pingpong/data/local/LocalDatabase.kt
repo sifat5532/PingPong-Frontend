@@ -6,6 +6,15 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
 import com.sifat.pingpong.data.auth.AuthRepository
+import java.io.File
+import java.io.IOException
+
+/** Basic profile fields read from a transferred database's `users` table. */
+data class InstalledAccountInfo(
+    val username: String,
+    val name: String,
+    val profilePicture: String?,
+)
 
 /**
  * The one local database of this phone (file: databases/pingpong.db). It belongs to ONE account.
@@ -75,6 +84,106 @@ object LocalDatabase {
         ensureForUser(s.userId, s.deviceId)
         return helper!!.writableDatabase
     }
+
+    /**
+     * Flushes WAL / closes the helper cleanly and copies `pingpong.db` into [target].
+     * Blocking: call from Dispatchers.IO only. The database reopens automatically on next use.
+     */
+    @Synchronized
+    @Throws(IOException::class)
+    fun exportSnapshot(target: File) {
+        check(::appContext.isInitialized) { "LocalDatabase.init(context) was not called" }
+        val db = database()
+        try {
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        } catch (e: Exception) {
+            Log.w(TAG, "WAL checkpoint before export failed", e)
+        }
+        closeHelper()
+
+        val dbFile = appContext.getDatabasePath(DB_NAME)
+        if (!dbFile.exists() || dbFile.length() == 0L) {
+            throw IOException("Local database file is missing or empty")
+        }
+        target.parentFile?.mkdirs()
+        dbFile.inputStream().use { input ->
+            target.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        if (target.length() == 0L) {
+            throw IOException("Database snapshot copy is empty")
+        }
+    }
+
+    /**
+     * Validates a decrypted SQLite snapshot file, replaces the local `pingpong.db` (and clears
+     * stale WAL/SHM/journal files), updates `account.device_id` to [newDeviceId], and returns the
+     * user's basic profile info read from the snapshot's `users` table.
+     */
+    @Synchronized
+    @Throws(IOException::class)
+    fun validateAndInstallSnapshot(
+        source: File,
+        expectedUserId: Int,
+        newDeviceId: Int,
+    ): InstalledAccountInfo {
+        check(::appContext.isInitialized) { "LocalDatabase.init(context) was not called" }
+        if (!source.exists() || source.length() < SQLITE_HEADER.size) {
+            throw IOException("Transferred database file is invalid or empty")
+        }
+        val header = ByteArray(SQLITE_HEADER.size)
+        source.inputStream().use { input ->
+            if (input.read(header) != header.size || !header.contentEquals(SQLITE_HEADER)) {
+                throw IOException("Transferred file is not a valid SQLite database")
+            }
+        }
+
+        val info = try {
+            SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READONLY).use { tempDb ->
+                val owner = readOwner(tempDb)
+                if (owner == null || owner != expectedUserId) {
+                    throw IOException("Transferred database belongs to a different account")
+                }
+                tempDb.rawQuery(
+                    "SELECT username, name, profile_pic FROM users WHERE user_id = ?",
+                    arrayOf(expectedUserId.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        InstalledAccountInfo(
+                            username = if (c.isNull(0)) "" else c.getString(0),
+                            name = if (c.isNull(1)) "" else c.getString(1),
+                            profilePicture = if (c.isNull(2)) null else c.getString(2),
+                        )
+                    } else {
+                        InstalledAccountInfo(username = "", name = "", profilePicture = null)
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException("Transferred database could not be opened", e)
+        }
+
+        closeHelper()
+        val dbFile = appContext.getDatabasePath(DB_NAME)
+        appContext.deleteDatabase(DB_NAME)
+        File(dbFile.path + "-wal").delete()
+        File(dbFile.path + "-shm").delete()
+        File(dbFile.path + "-journal").delete()
+        dbFile.parentFile?.mkdirs()
+
+        source.inputStream().use { input ->
+            dbFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        ensureForUser(expectedUserId, newDeviceId)
+        return info
+    }
+
+    private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
     // ---------------------------------------------------------------------------------------
 

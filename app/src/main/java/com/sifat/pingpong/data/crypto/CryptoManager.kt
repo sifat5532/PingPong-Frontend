@@ -157,6 +157,65 @@ object CryptoManager {
         return String(plain, Charsets.UTF_8).also { plain.fill(0) }
     }
 
+    /**
+     * Encrypts and authenticates raw [plain] bytes for [recipientPublicKeyBase64].
+     * Returns `nonce[24] || box_ciphertext[plain.len + 16]`, or null on failure.
+     */
+    internal fun boxSeal(
+        plain: ByteArray,
+        recipientPublicKeyBase64: String,
+        senderKeyPair: DeviceKeyPair? = null,
+    ): ByteArray? {
+        val myKeys = senderKeyPair ?: synchronized(this) { ensureLoaded() } ?: run {
+            Log.e(TAG, "No local device keypair available for boxSeal")
+            return null
+        }
+        val recipientPk = decodePublicKey(recipientPublicKeyBase64) ?: run {
+            Log.w(TAG, "Invalid recipient public key")
+            return null
+        }
+        val nonce = sodium.randomBytesBuf(Box.NONCEBYTES)
+        val cipher = ByteArray(plain.size + Box.MACBYTES)
+        val ok = sodium.cryptoBoxEasy(cipher, plain, plain.size.toLong(), nonce, recipientPk, myKeys.secretKey)
+        if (!ok) {
+            Log.e(TAG, "cryptoBoxEasy failed")
+            return null
+        }
+        return nonce + cipher
+    }
+
+    /**
+     * Decrypts and authenticates raw `nonce[24] || box_ciphertext` bytes from [senderPublicKeyBase64].
+     * Returns plaintext bytes, or null on failure / wrong key / tampered data.
+     */
+    internal fun boxOpen(
+        nonceAndCipher: ByteArray,
+        senderPublicKeyBase64: String,
+        recipientKeyPair: DeviceKeyPair? = null,
+    ): ByteArray? {
+        val myKeys = recipientKeyPair ?: synchronized(this) { ensureLoaded() } ?: run {
+            Log.e(TAG, "No local device keypair available for boxOpen")
+            return null
+        }
+        val senderPk = decodePublicKey(senderPublicKeyBase64) ?: run {
+            Log.w(TAG, "Invalid sender public key")
+            return null
+        }
+        if (nonceAndCipher.size < Box.NONCEBYTES + Box.MACBYTES) {
+            Log.w(TAG, "Box ciphertext shorter than nonce + MAC")
+            return null
+        }
+        val nonce = nonceAndCipher.copyOfRange(0, Box.NONCEBYTES)
+        val cipher = nonceAndCipher.copyOfRange(Box.NONCEBYTES, nonceAndCipher.size)
+        val plain = ByteArray(cipher.size - Box.MACBYTES)
+        val ok = sodium.cryptoBoxOpenEasy(plain, cipher, cipher.size.toLong(), nonce, senderPk, myKeys.secretKey)
+        if (!ok) {
+            Log.w(TAG, "cryptoBoxOpenEasy failed")
+            return null
+        }
+        return plain
+    }
+
     /** Decodes a Base64 X25519 public key into 32 bytes; returns null for invalid/placeholder keys. */
     fun decodePublicKey(encoded: String?): ByteArray? {
         if (encoded.isNullOrBlank()) return null

@@ -353,6 +353,35 @@ object AuthRepository {
         return AuthResult.Success
     }
 
+    /**
+     * Saves and activates a session created by history transfer (Connect Device), after the
+     * transferred SQLite database has already been validated and installed.
+     * Triggers conversation sync, pending message sync, and profile refresh in the background.
+     */
+    internal suspend fun installTransferredSession(session: Session) {
+        refreshMutex.withLock {
+            store.save(session)
+            _sessionEnded.value = false
+            _session.value = session
+        }
+        com.sifat.pingpong.data.local.LocalChatStore.notifyChanged()
+        scope.launch {
+            try {
+                com.sifat.pingpong.data.profile.UserProfileRepository.load(session.userId)
+            } catch (e: Exception) {
+                Log.w(TAG, "Profile refresh after history transfer failed", e)
+            }
+            if (ConversationSync.syncAfterLogin(session)) {
+                MessageRepository.syncAllPending()
+            } else {
+                Log.w(TAG, "Conversations were not synced after history transfer")
+            }
+        }
+    }
+
+    internal suspend fun fetchFcmToken(timeoutMs: Long = 10_000L): String? =
+        withTimeoutOrNull(timeoutMs) { awaitFcmToken() }?.trim()
+
     private suspend fun awaitFcmToken(): String? = suspendCancellableCoroutine { cont ->
         FcmTokenHelper.fetchToken { token -> cont.resume(token) }
     }

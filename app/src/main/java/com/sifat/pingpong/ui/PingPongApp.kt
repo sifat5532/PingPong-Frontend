@@ -45,6 +45,7 @@ import com.sifat.pingpong.data.auth.AuthRepository
 import com.sifat.pingpong.data.chat.ConversationRepository
 import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.chat.StartConversationResult            // <-- ADD
+import com.sifat.pingpong.data.history.HistoryTransferManager
 import com.sifat.pingpong.data.local.LocalMessageStore
 import com.sifat.pingpong.data.profile.UserProfileRepository
 import com.sifat.pingpong.notifications.MessageNotifications
@@ -52,6 +53,8 @@ import com.sifat.pingpong.ui.calls.CallScreen
 import com.sifat.pingpong.ui.calls.CallsScreen
 import com.sifat.pingpong.ui.chatlist.ChatListScreen
 import com.sifat.pingpong.ui.conversation.ConversationScreen
+import com.sifat.pingpong.ui.history.ConnectDeviceScreen
+import com.sifat.pingpong.ui.history.DeviceConnectedDialog
 import com.sifat.pingpong.ui.model.Chat                                // <-- ADD
 import com.sifat.pingpong.ui.newchat.NewChatScreen
 import com.sifat.pingpong.ui.group.AddMembersScreen
@@ -77,7 +80,9 @@ fun PingPongApp(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     var showEditProfile by rememberSaveable { mutableStateOf(false) }
+    var showConnectDevice by rememberSaveable { mutableStateOf(false) }
     var viewedUserId by rememberSaveable { mutableIntStateOf(0) }
+    val showDeviceConnectedModal by HistoryTransferManager.showSuccessModal.collectAsState()
     val session by AuthRepository.session.collectAsState()
     val myProfile by UserProfileRepository.me.collectAsState()
     val profileName = session?.name.orEmpty()
@@ -193,6 +198,7 @@ fun PingPongApp(
 
     BackHandler(enabled = openChatId != null) { openChatId = null }
     BackHandler(enabled = showEditProfile) { showEditProfile = false }
+    BackHandler(enabled = showConnectDevice) { showConnectDevice = false }
     // ===== ADD FROM HERE (must stay BELOW the two lines above: the last handler wins) =====
     BackHandler(enabled = showNewChat) { showNewChat = false }
     BackHandler(enabled = showRealChat) { closeRealChat() }
@@ -235,6 +241,7 @@ fun PingPongApp(
                     profileName = profileName,
                     profileBio = profileBio,
                     onEditProfile = { showEditProfile = true },
+                    onConnectDevice = { showConnectDevice = true },
                     onNewChat = { showNewChat = true }
                 )
             } else {
@@ -254,6 +261,17 @@ fun PingPongApp(
                 bio = profileBio,
                 onBack = { showEditProfile = false },
                 onSaved = { showEditProfile = false }
+            )
+        }
+
+        // Connect device (generate transfer QR code) slides over the home screen
+        AnimatedVisibility(
+            visible = showConnectDevice,
+            enter = slideInHorizontally(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutHorizontally(tween(300)) { it } + fadeOut(tween(300))
+        ) {
+            ConnectDeviceScreen(
+                onBack = { showConnectDevice = false }
             )
         }
 
@@ -375,6 +393,25 @@ fun PingPongApp(
         }
         // ===== ADD UNTIL HERE =====
 
+        // Device A confirmation modal when backend emits history:sendSuccessful
+        if (showDeviceConnectedModal) {
+            DeviceConnectedDialog(
+                onOk = {
+                    HistoryTransferManager.dismissSuccessModal()
+                    showConnectDevice = false
+                    showEditProfile = false
+                    showNewChat = false
+                    showNewGroup = false
+                    showGroupInfo = false
+                    showAddMembers = false
+                    showRealChat = false
+                    viewedUserId = 0
+                    openChatId = null
+                    selectedTab = 0
+                }
+            )
+        }
+
         // the call screen (incoming / outgoing / running), above everything. Must stay LAST.
         CallScreen()
     }   // <- this closes the Box (already exists)
@@ -390,6 +427,7 @@ private fun HomeScaffold(
     profileName: String,
     profileBio: String,
     onEditProfile: () -> Unit,
+    onConnectDevice: () -> Unit,
     onNewChat: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -436,7 +474,8 @@ private fun HomeScaffold(
                     onDarkThemeChange = onDarkThemeChange,
                     name = profileName,
                     bio = profileBio,
-                    onEditProfile = onEditProfile
+                    onEditProfile = onEditProfile,
+                    onConnectDevice = onConnectDevice
                 )
             }
         }

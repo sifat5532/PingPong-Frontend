@@ -33,6 +33,7 @@ import com.sifat.pingpong.data.chat.GroupEvents
 import com.sifat.pingpong.data.chat.MessageRepository
 import com.sifat.pingpong.data.crypto.CryptoManager
 import com.sifat.pingpong.data.device.DeviceRepository
+import com.sifat.pingpong.data.history.HistoryTransferManager
 import com.sifat.pingpong.data.local.LocalDatabase
 import com.sifat.pingpong.data.settings.ThemePreference
 import com.sifat.pingpong.data.ws.WebSocketManager
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
         ConversationInfoRepository.start(applicationContext)   // <-- ADD (also BEFORE WebSocketManager.start())
         DeviceRepository.start()                               // <-- ADD
         MessageRepository.start(applicationContext)            // <-- ADD (also BEFORE WebSocketManager.start())
+        HistoryTransferManager.start(applicationContext)       // also BEFORE WebSocketManager.start()
         CallManager.start(applicationContext)                  // also BEFORE WebSocketManager.start()
         WebSocketManager.start()
 

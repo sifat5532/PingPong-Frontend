@@ -1,6 +1,5 @@
 package com.sifat.pingpong.ui.profile
 
-import android.content.pm.ApplicationInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,8 +10,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material3.AlertDialog
@@ -33,12 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sifat.pingpong.data.auth.AuthRepository
-import com.sifat.pingpong.firebase.FcmTokenHelper
 import com.sifat.pingpong.ui.components.Avatar
 import kotlinx.coroutines.launch
 
@@ -49,16 +46,13 @@ fun ProfileScreen(
     name: String,
     bio: String,
     onEditProfile: () -> Unit,
+    onConnectDevice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
     val session by AuthRepository.session.collectAsState()
     var showLogoutConfirm by remember { mutableStateOf(false) }
-    val isDebuggable = remember {
-        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    }
 
     Column(
         modifier
@@ -113,6 +107,24 @@ fun ProfileScreen(
         }
 
         Spacer(Modifier.height(20.dp))
+        SectionLabel("Connect Device")
+        SettingsCard {
+            SettingsRow(
+                icon = Icons.Default.Devices,
+                title = "Connect a device",
+                subtitle = "Link another device and transfer chats",
+                onClick = onConnectDevice,
+                trailing = {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant
+                    )
+                }
+            )
+        }
+
+        Spacer(Modifier.height(20.dp))
         SectionLabel("Session")
         SettingsCard {
             SettingsRow(
@@ -141,19 +153,6 @@ fun ProfileScreen(
             )
         }
         // ===== ADD UNTIL HERE =====
-
-        if (isDebuggable) {
-            Spacer(Modifier.height(20.dp))
-            SectionLabel("Developer")
-            SettingsCard {
-                SettingsRow(
-                    icon = Icons.Default.ContentCopy,
-                    title = "Copy FCM token",
-                    subtitle = "Debug builds only",
-                    onClick = { FcmTokenHelper.copyToClipboard(context) }
-                )
-            }
-        }
         Spacer(Modifier.height(32.dp))
     }
 }
